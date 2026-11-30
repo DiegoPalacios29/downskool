@@ -48,6 +48,13 @@ function courseItems(lessons, { text, course, courseUrl }) {
   return items;
 }
 
-const DownskoolLessons = { blockedReason, prepareLessons, toItem, courseItems };
+// Todas las lecciones del curso, en orden, para el índice (incluye las que no se
+// van a descargar). Mismos campos que un elemento de la cola, más `locked`.
+function outlineOf(lessons) {
+  prepareLessons(lessons);
+  return lessons.map((lesson, i) => ({ ...toItem(lesson, i), locked: !!lesson.locked }));
+}
+
+const DownskoolLessons = { blockedReason, prepareLessons, toItem, courseItems, outlineOf };
 if (typeof module !== "undefined") module.exports = DownskoolLessons;
 else self.DownskoolLessons = DownskoolLessons;

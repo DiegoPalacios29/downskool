@@ -20,6 +20,12 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   que caduque el enlace de un video a medias: esa lección dará error y basta repetirla.
 - **Todos los cursos:** en la portada del *Classroom* el panel lista los cursos de la
   comunidad; marcas los que quieras y se descargan uno tras otro, cada uno en su carpeta.
+- **Índice del curso:** al terminar (o al cancelar, con lo que se alcanzó a bajar) se crea
+  `00 - Índice.md` en la carpeta del curso, con los módulos y lecciones en orden y enlaces
+  al video y al texto de cada una. Si repites la descarga, el índice se reemplaza (en una
+  carpeta elegida conserva los enlaces a lo que ya estaba descargado).
+- **Todo el texto en un documento:** opcional; `00 - Texto completo.md` reúne el texto de
+  todas las lecciones del curso, también de las que no descargues en esa ocasión.
 - **Guardar en:** una subcarpeta de Descargas (escribe su nombre, p. ej. `Cursos`) o
   cualquier otra carpeta del disco (pega su ruta, p. ej.
   `C:\Users\tú\Documents\Cursos`). Ver [Carpeta de destino](#carpeta-de-destino).
@@ -88,7 +94,7 @@ Para actualizar: `git pull` en la carpeta y el botón **Recargar** de la extensi
 ## Desarrollo
 
 ```bash
-npm test         # pruebas del lector HLS, yt-dlp, Wistia, carpeta de destino y texto de lecciones
+npm test         # pruebas del lector HLS, yt-dlp, Wistia, destino, texto de lecciones e índice
 npm run vendor   # regenera src/vendor/mediabunny.bundle.mjs
 npm run zip      # genera downskool.zip para distribuir
 ```
@@ -104,6 +110,8 @@ Estructura:
 - `src/wistia.js`: elige el archivo de un video de Wistia.
 - `src/dest.js`: interpreta el destino escrito en el panel.
 - `src/lessontext.js`: convierte el texto de una lección a Markdown.
+- `src/lessons.js`: numeración de las lecciones y elementos de la cola.
+- `src/courseindex.js`: índice del curso y documento con todo el texto.
 - `src/convert.mjs`: conversión de formatos y unión de video + audio con mediabunny.
 - `src/hls.js`: lector de listas HLS (master y media, fMP4, rangos de bytes, calidad).
 - `src/ytdlp.js`: comandos de yt-dlp.

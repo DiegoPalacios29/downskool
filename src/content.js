@@ -33,14 +33,18 @@
     }
   }
 
-  async function fetchNextData(url) {
+  // Datos de una página de Skool y la dirección en la que acabó (Skool redirige,
+  // p. ej., /classroom/<id interno> a /classroom/<id corto>?md=<primera lección>).
+  async function fetchPage(url) {
     const res = await fetch(url, { credentials: "include" });
     if (!res.ok) throw new Error(`Skool respondió ${res.status}`);
     const doc = new DOMParser().parseFromString(await res.text(), "text/html");
     const data = parseNextData(doc);
     if (!data) throw new Error("Skool no devolvió los datos de la lección (¿se cerró la sesión?)");
-    return data;
+    return { data, url: res.url || url };
   }
+
+  const fetchNextData = async (url) => (await fetchPage(url)).data;
 
   function* walk(value) {
     if (!value || typeof value !== "object") return;
@@ -162,14 +166,20 @@
     let error = "Skool no devolvió las lecciones de este curso";
     for (const url of urls || []) {
       try {
-        const data = await fetchNextData(url);
+        const page = await fetchPage(url);
+        const data = page.data;
         const tree = propsOf(data).course;
         const root = tree && tree.course;
         if (!root) continue;
         // Tiene que ser el curso pedido: mismo id o, si no coincide, mismo título.
         const same = (x, y) => !!x && String(x).trim().toLowerCase() === String(y || "").trim().toLowerCase();
         if (id && root.id !== id && !same(title, root.metadata && root.metadata.title)) continue;
-        return { ...listLessons(data, title), url };
+        // Las lecciones se piden sobre la dirección final del curso, sin lección elegida:
+        // si se pidieran sobre una que redirige, Skool devolvería siempre la primera.
+        const final = new URL(page.url);
+        final.searchParams.delete("md");
+        final.hash = "";
+        return { ...listLessons(data, title), url: final.href };
       } catch (err) {
         error = err.message || String(err);
       }

@@ -12,6 +12,7 @@ const CONCURRENCY = 6; // fragmentos de un mismo video que se bajan a la vez
 const WRITE_CHUNK = 4 * 1048576; // tamaño mínimo de cada escritura a disco
 const FORMAT_LABEL = { mp4: "MP4", m4a: "M4A", mp3: "MP3", wav: "WAV" };
 const AUDIO_ONLY = new Set(["m4a", "mp3", "wav"]);
+const MARKDOWN = "text/markdown;charset=utf-8";
 
 let converterModule = null;
 const loadConverter = () => (converterModule ||= import("./convert.mjs"));
@@ -45,6 +46,7 @@ const control = {
   resume: null,
 };
 const activeDownloads = new Set(); // ids de chrome.downloads en curso
+let finishing = false; // escribiendo el índice al final: no cortar por cancelación
 
 const cancelled = () => control.aborter.signal.aborted;
 
@@ -57,7 +59,7 @@ function cancelError() {
 // Punto de control: espera mientras la cola esté en pausa y corta si se canceló.
 async function checkpoint() {
   while (control.waiting && !cancelled()) await control.waiting;
-  if (cancelled()) throw cancelError();
+  if (cancelled() && !finishing) throw cancelError();
 }
 
 function setPaused(on) {
@@ -85,7 +87,12 @@ function cancelAll() {
 // ---------- red ----------
 
 function fatalHttp(url, res) {
-  const err = new Error(`${new URL(url).hostname} rechazó la descarga (HTTP ${res.status}); el enlace pudo caducar`);
+  // 403: casi siempre, no tienes acceso a esa lección (curso bloqueado). Un token
+  // caducado suele dar 401/410, aunque Skool a veces también responde 403.
+  const reason = res.status === 403
+    ? "no tienes acceso a esta lección (si el curso está bloqueado, desbloquéalo en Skool), o el enlace caducó: vuelve a intentarlo"
+    : "el enlace pudo caducar: vuelve a abrir el curso e inténtalo de nuevo";
+  const err = new Error(`${new URL(url).hostname} rechazó la descarga (HTTP ${res.status}); ${reason}`);
   err.fatal = true;
   return err;
 }
@@ -234,12 +241,12 @@ async function resolveSource(job, item, lesson, lessonError) {
   throw new Error("esta lección no tiene un video que downskool reconozca");
 }
 
-// Guarda el texto de la lección junto al video. Devuelve true si había texto.
+// Guarda el texto de la lección junto al video. Devuelve la ruta del archivo, o
+// null si la lección no tiene texto.
 async function saveLessonText(item, lesson, base) {
   const markdown = DownskoolText.lessonMarkdown({ title: item.title, ...(lesson.text || {}) });
-  if (!markdown) return false;
-  await saveBlob([markdown], `${base}.md`, "text/markdown;charset=utf-8");
-  return true;
+  if (!markdown) return null;
+  return saveBlob([markdown], `${base}.md`, MARKDOWN);
 }
 
 // ---------- HLS ----------
@@ -440,18 +447,25 @@ async function openDestination(dest) {
 // Crea el archivo (y sus carpetas) sin pisar uno que ya exista: "nombre (1).ext".
 // De uno en uno: con varias lecciones a la vez, dos archivos con el mismo nombre
 // no deben ver los dos que "no existe" y acabar escribiendo en el mismo.
+// Con `overwrite` se reutiliza el archivo si ya existe (índice del curso).
+// Devuelve también `path`, la ruta real del archivo dentro de la carpeta elegida.
 let creating = Promise.resolve();
-function createFile(relative) {
-  const result = creating.then(() => createFileNow(relative));
+function createFile(relative, overwrite = false) {
+  const result = creating.then(() => createFileNow(relative, overwrite));
   creating = result.catch(() => {});
   return result;
 }
 
-async function createFileNow(relative) {
+async function createFileNow(relative, overwrite) {
   const parts = relative.split("/");
   const name = parts.pop();
   let dir = destDir;
   for (const part of parts) dir = await dir.getDirectoryHandle(part, { create: true });
+  const found = (candidate, file) => ({ dir, name: candidate, file, path: [...parts, candidate].join("/") });
+  if (overwrite) {
+    const existed = await dir.getFileHandle(name).then(() => true, () => false);
+    return { ...found(name, await dir.getFileHandle(name, { create: true })), existed };
+  }
   const dot = name.lastIndexOf(".");
   const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
   for (let n = 0; ; n++) {
@@ -460,7 +474,7 @@ async function createFileNow(relative) {
       if (err.name === "NotFoundError") return false;
       throw err;
     });
-    if (!exists) return { dir, name: candidate, file: await dir.getFileHandle(candidate, { create: true }) };
+    if (!exists) return found(candidate, await dir.getFileHandle(candidate, { create: true }));
   }
 }
 
@@ -469,10 +483,12 @@ async function createFileNow(relative) {
  *   - carpeta elegida: se escribe directo a disco, a medida que llegan los datos;
  *   - Descargas: los datos se juntan en Blobs (que el navegador guarda fuera de la
  *     memoria de la página) y al cerrar se entregan a chrome.downloads.
+ * close() devuelve la ruta real del archivo guardado (puede llevar " (1)").
  * Tras un error hay que llamar a abort(), que no deja archivos a medias. No se
  * debe llamar a abort() después de close().
+ * Con `overwrite` se reemplaza el archivo si ya existe, en vez de crear otro.
  */
-async function openSink(relative, type) {
+async function openSink(relative, type, { overwrite = false } = {}) {
   if (!destDir) {
     const parts = [];
     return {
@@ -482,7 +498,9 @@ async function openSink(relative, type) {
       close: async () => {
         const url = URL.createObjectURL(new Blob(parts, { type }));
         try {
-          await waitForDownload(await startDownload(url, relative));
+          const id = await startDownload(url, relative, overwrite ? "overwrite" : "uniquify");
+          await waitForDownload(id);
+          return await savedPath(id);
         } finally {
           URL.revokeObjectURL(url);
         }
@@ -498,19 +516,20 @@ async function openSink(relative, type) {
   let writable;
   try {
     try {
-      target = await createFile(relative);
+      target = await createFile(relative, overwrite);
     } catch (err) {
       if (err.name !== "TypeError") throw err; // TypeError: nombre no permitido
-      target = await createFile(asciiPath(relative));
+      target = await createFile(asciiPath(relative), overwrite);
     }
     writable = await target.file.createWritable();
   } catch (err) {
-    if (target) await target.dir.removeEntry(target.name).catch(() => {});
+    if (target && !target.existed) await target.dir.removeEntry(target.name).catch(() => {});
     throw failure(err);
   }
   const discard = async () => {
     await writable.abort().catch(() => {});
-    await target.dir.removeEntry(target.name).catch(() => {}); // no dejar un archivo vacío
+    // No dejar un archivo vacío (si se reemplazaba uno que ya existía, se conserva).
+    if (!target.existed) await target.dir.removeEntry(target.name).catch(() => {});
   };
   return {
     write: async (data) => {
@@ -527,13 +546,14 @@ async function openSink(relative, type) {
         await discard();
         throw failure(err);
       }
+      return target.path;
     },
     abort: discard,
   };
 }
 
 // Baja un archivo directo a la carpeta elegida sin pasarlo por memoria.
-// Devuelve false si el servidor no deja leerlo desde la extensión.
+// Devuelve la ruta guardada, o null si el servidor no deja leerlo desde la extensión.
 async function streamToFolder(url, relative, onProgress) {
   await checkpoint();
   let res;
@@ -541,10 +561,10 @@ async function streamToFolder(url, relative, onProgress) {
     res = await fetch(url, { credentials: "omit", signal: control.aborter.signal });
   } catch {
     if (cancelled()) throw cancelError();
-    return false;
+    return null;
   }
   if ([401, 403, 410].includes(res.status)) throw fatalHttp(url, res);
-  if (!res.ok || !res.body) return false;
+  if (!res.ok || !res.body) return null;
   const total = Number(res.headers.get("content-length")) || 0;
   const reader = res.body.getReader();
   let sink;
@@ -583,14 +603,13 @@ async function streamToFolder(url, relative, onProgress) {
     await sink.abort();
     throw err;
   }
-  await sink.close();
-  return true;
+  return sink.close();
 }
 
 // MP4 desde un solo stream MPEG-TS (los videos nativos de Skool), convertido con
 // mux.js y escrito a medida que baja: la memoria usada no depende de la duración.
-// Devuelve false si mux.js no puede con este video; entonces se usa el camino en
-// memoria (downloadPlan + finish), que tiene más alternativas.
+// Devuelve la ruta guardada, o null si mux.js no puede con este video; entonces se
+// usa el camino en memoria (downloadPlan + finish), que tiene más alternativas.
 async function streamTsToMp4(plan, relative, onProgress) {
   const transmuxer = new muxjs.mp4.Transmuxer({ keepOriginalTimestamps: false });
   let started = false;
@@ -623,41 +642,51 @@ async function streamTsToMp4(plan, relative, onProgress) {
     if (sink) await sink.abort();
     if (!err.unusable) throw err;
     console.warn("downskool: mux.js no pudo convertir sobre la marcha, se usa el camino en memoria", err);
-    return false;
+    return null;
   }
-  await sink.close();
-  return true;
+  return sink.close();
 }
 
 // ---------- guardar ----------
 
-async function startDownload(url, filename) {
+async function startDownload(url, filename, conflictAction = "uniquify") {
   await checkpoint();
   let id;
   try {
-    id = await chrome.downloads.download({ url, filename, conflictAction: "uniquify" });
+    id = await chrome.downloads.download({ url, filename, conflictAction });
   } catch (err) {
     if (!/filename/i.test(String(err && err.message))) throw err;
     filename = asciiPath(filename);
-    id = await chrome.downloads.download({ url, filename, conflictAction: "uniquify" });
+    id = await chrome.downloads.download({ url, filename, conflictAction });
   }
   saved.push({ id, relative: filename });
   activeDownloads.add(id);
   // Si se canceló o se pausó mientras arrancaba, alcanzarla.
-  if (cancelled()) chrome.downloads.cancel(id).catch(() => {});
+  if (cancelled() && !finishing) chrome.downloads.cancel(id).catch(() => {});
   else if (control.waiting) chrome.downloads.pause(id).catch(() => {});
   return id;
 }
 
-async function saveBlob(parts, filename, type) {
-  const sink = await openSink(filename, type);
+// Ruta real (relativa a Descargas) de un archivo que guardó chrome.downloads:
+// la carpeta que se pidió y el nombre que le puso el navegador (puede ser "x (1).mp4").
+async function savedPath(id) {
+  const entry = saved.find((x) => x.id === id);
+  const relative = entry ? entry.relative : "";
+  const [item] = await chrome.downloads.search({ id }).catch(() => []);
+  const name = item && item.filename ? item.filename.split(/[\\/]/).pop() : "";
+  return name ? [...relative.split("/").slice(0, -1), name].join("/") : relative;
+}
+
+// Guarda un archivo de una vez. Devuelve su ruta real.
+async function saveBlob(parts, filename, type, options) {
+  const sink = await openSink(filename, type, options);
   try {
     await sink.write(new Blob(parts, { type }));
   } catch (err) {
     await sink.abort();
     throw err;
   }
-  await sink.close();
+  return sink.close();
 }
 
 function waitForDownload(id) {
@@ -667,7 +696,7 @@ function waitForDownload(id) {
       chrome.downloads.onChanged.removeListener(listener);
       activeDownloads.delete(id);
       if (state === "complete") resolve();
-      else reject(cancelled() ? cancelError() : new Error(`descarga interrumpida${error ? ` (${error})` : ""}`));
+      else reject(cancelled() && !finishing ? cancelError() : new Error(`descarga interrumpida${error ? ` (${error})` : ""}`));
     };
     const listener = (delta) => {
       if (delta.id === id && delta.state) settle(delta.state.current, delta.error && delta.error.current);
@@ -680,8 +709,8 @@ function waitForDownload(id) {
   });
 }
 
-// Convierte lo descargado al formato pedido y lo guarda. Devuelve una nota si
-// hubo que guardar algo sin convertir.
+// Convierte lo descargado al formato pedido y lo guarda. Devuelve { note, files }:
+// las rutas guardadas y una nota si hubo que guardar algo sin convertir.
 async function finish(media, base, format, onProgress) {
   const { videoChunks, audioChunks, container } = media;
 
@@ -693,10 +722,7 @@ async function finish(media, base, format, onProgress) {
     } catch (err) {
       console.warn("downskool: mux.js no pudo convertir, se usa mediabunny", err);
     }
-    if (parts) {
-      await saveBlob(parts, `${base}.mp4`, "video/mp4");
-      return null;
-    }
+    if (parts) return { note: null, files: [await saveBlob(parts, `${base}.mp4`, "video/mp4")] };
   }
 
   const label = format === "mp4" ? (audioChunks ? "uniendo video y audio" : "preparando el MP4") : `convirtiendo a ${FORMAT_LABEL[format]}`;
@@ -731,24 +757,26 @@ async function finish(media, base, format, onProgress) {
     }
   }
   await checkpoint();
-  if (result) {
-    await saveBlob([result.blob], `${base}.${result.ext}`, result.blob.type);
-    return null;
-  }
+  if (result) return { note: null, files: [await saveBlob([result.blob], `${base}.${result.ext}`, result.blob.type)] };
   if (format !== "mp4" || !videoChunks) throw failure;
   // No perder la descarga: guardar las pistas tal cual.
-  await saveBlob(videoChunks, `${base}.${container === "ts" ? "ts" : "mp4"}`, container === "ts" ? "video/mp2t" : "video/mp4");
-  if (audioChunks) await saveBlob(audioChunks, `${base} (audio).${container === "ts" ? "ts" : "m4a"}`, "audio/mp4");
-  return `guardado sin unir/convertir (${failure.message})`;
+  const files = [await saveBlob(videoChunks, `${base}.${container === "ts" ? "ts" : "mp4"}`, container === "ts" ? "video/mp2t" : "video/mp4")];
+  if (audioChunks) files.push(await saveBlob(audioChunks, `${base} (audio).${container === "ts" ? "ts" : "m4a"}`, "audio/mp4"));
+  return { note: `guardado sin unir/convertir (${failure.message})`, files };
 }
 
+// Descarga el video de una lección. Devuelve { note, files } como finish().
 async function processItem(src, base, job, onProgress) {
   const audioOnly = AUDIO_ONLY.has(job.format);
   if (src.type === "mp4" && !audioOnly) {
     onProgress(0, "descarga directa");
-    if (destDir && (await streamToFolder(src.url, `${base}.mp4`, onProgress))) return null;
-    await waitForDownload(await startDownload(src.url, `${base}.mp4`));
-    return destDir ? "guardado en tu carpeta de Descargas (el servidor del video no dejó escribirlo en la carpeta elegida)" : null;
+    const direct = destDir ? await streamToFolder(src.url, `${base}.mp4`, onProgress) : null;
+    if (direct) return { note: null, files: [direct] };
+    const id = await startDownload(src.url, `${base}.mp4`);
+    await waitForDownload(id);
+    // Fuera de la carpeta elegida: no se enlaza desde el índice.
+    if (destDir) return { note: "guardado en tu carpeta de Descargas (el servidor del video no dejó escribirlo en la carpeta elegida)", files: [] };
+    return { note: null, files: [await savedPath(id)] };
   }
   // Descarga 0–85 %, conversión 85–100 %.
   const dl = (p, text) => onProgress(p * 0.85, text);
@@ -758,7 +786,8 @@ async function processItem(src, base, job, onProgress) {
   } else {
     const plan = await planHls(src.url, job);
     const single = plan.video && !plan.audio && plan.container === "ts" && !plan.video.init;
-    if (job.format === "mp4" && single && (await streamTsToMp4(plan, `${base}.mp4`, onProgress))) return null;
+    const streamed = job.format === "mp4" && single ? await streamTsToMp4(plan, `${base}.mp4`, onProgress) : null;
+    if (streamed) return { note: null, files: [streamed] };
     media = await downloadPlan(plan, dl);
   }
   return finish(media, base, job.format, (p, text) => onProgress(0.85 + p * 0.15, text));
@@ -811,6 +840,113 @@ async function renderYtDlp(external, job) {
     codeBlock(commands.join("\n")));
 }
 
+// ---------- índice del curso ----------
+
+async function fileExists(relative) {
+  try {
+    const parts = relative.split("/");
+    const name = parts.pop();
+    let dir = destDir;
+    for (const part of parts) dir = await dir.getDirectoryHandle(part);
+    await dir.getFileHandle(name);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Archivos de una lección que ya están en la carpeta elegida (de otra descarga).
+// En Descargas no se puede mirar qué hay, así que no se enlaza nada.
+async function existingFiles(base) {
+  if (!destDir) return [];
+  const found = [];
+  for (const ext of ["mp4", "m4a", "mp3", "wav", "md"]) {
+    if (await fileExists(`${base}.${ext}`)) found.push(`${base}.${ext}`);
+  }
+  return found;
+}
+
+/**
+ * Escribe, en la carpeta de cada curso, "00 - Índice.md" y, si se pidió,
+ * "00 - Texto completo.md". Reemplazan a los de una descarga anterior.
+ * @param {object} job
+ * @param {Map<string, string>} folders  carpeta de cada curso, por título.
+ * @param {object[]} results  resultado de cada elemento de la cola.
+ * @returns {Promise<string[]>} avisos para el resumen final.
+ */
+const MEDIA_EXT = /\.(mp4|m4a|mp3|wav|ts)$/i;
+
+// Las lecciones de un curso (de outline), con lo que pasó en esta descarga y lo
+// que ya estuviera en la carpeta, listas para el índice y el texto completo.
+async function courseEntries(job, title, outline, folder, results, allowFetch) {
+  const entries = [];
+  for (const lesson of outline.lessons) {
+    const at = job.items.findIndex((item) => item.lessonId === lesson.lessonId && (item.course || job.course || "") === title);
+    const result = at >= 0 ? results[at] : null;
+    const base = lessonPath(lesson, folder);
+    let files = result ? [...result.files] : [];
+    // Si en esta descarga no quedó un medio (no estaba en la cola, es de YouTube o
+    // falló), enlazar el que ya hubiera de una descarga anterior.
+    if (!files.some((file) => MEDIA_EXT.test(file))) {
+      for (const file of await existingFiles(base)) if (!files.includes(file)) files.push(file);
+    }
+    // Para el texto completo hace falta el de todas las lecciones, no solo las de
+    // esta descarga: las que falten se piden a Skool (salvo que se cancelara).
+    let text = result ? result.text : null;
+    if (!text && job.fullText && allowFetch && lesson.lessonId) {
+      const got = await fetchLesson(job, { lessonId: lesson.lessonId, courseUrl: outline.url }).catch(() => null);
+      text = got ? got.text : null;
+    }
+    entries.push({
+      ...lesson,
+      state: result ? result.state : "skipped",
+      files: files.filter((file) => file.startsWith(folder)).map((file) => file.slice(folder.length)),
+      link: result ? result.link : "",
+      error: result ? result.error : "",
+      note: result ? result.note : "",
+      text,
+    });
+  }
+  return entries;
+}
+
+/**
+ * Escribe, en la carpeta de cada curso, "00 - Índice.md" y, si se pidió,
+ * "00 - Texto completo.md". Reemplazan a los de una descarga anterior.
+ * @returns {Promise<string[]>} avisos para el resumen final.
+ */
+async function writeCourseDocs(job, folders, results) {
+  const allowFetch = !cancelled(); // tras cancelar no se pide nada más a Skool
+  let indexDocs = 0, textDocs = 0;
+  const failed = [];
+  for (const [title, folder] of folders) {
+    const outline = job.outlines && job.outlines[title];
+    if (!outline || !outline.lessons || !outline.lessons.length) continue;
+    try {
+      const entries = await courseEntries(job, title, outline, folder, results, allowFetch);
+      const course = { title, url: outline.url, date: new Date().toLocaleDateString("es") };
+      if (job.index) {
+        await saveBlob([DownskoolIndex.indexMarkdown(course, entries)], `${folder}00 - Índice.md`, MARKDOWN, { overwrite: true });
+        indexDocs++;
+      }
+      if (job.fullText) {
+        const text = DownskoolIndex.fullTextMarkdown(course, entries, DownskoolText.lessonSection);
+        if (text) {
+          await saveBlob([text], `${folder}00 - Texto completo.md`, MARKDOWN, { overwrite: true });
+          textDocs++;
+        }
+      }
+    } catch (err) {
+      failed.push(`«${title}» (${err.message})`);
+    }
+  }
+  const notes = [];
+  if (indexDocs) notes.push(indexDocs > 1 ? "índices de los cursos creados" : "índice del curso creado");
+  if (textDocs) notes.push(textDocs > 1 ? "texto completo de cada curso creado" : "texto completo creado");
+  if (failed.length) notes.push(`no se pudieron crear algunos índices: ${failed.join("; ")}`);
+  return notes;
+}
+
 // ---------- cola ----------
 
 // Varios cursos: pide a la pestaña de Skool las lecciones de cada uno.
@@ -818,7 +954,8 @@ async function renderYtDlp(external, job) {
 async function readCourses(job) {
   const items = [];
   const skipped = [];
-  const titles = new Map(); // dos cursos con el mismo nombre se distinguen: "Curso (2)"
+  const outlines = {};
+  const used = new Set(); // dos cursos con el mismo nombre se distinguen: "Curso (2)"
   for (const [n, course] of job.courses.entries()) {
     status(`Leyendo cursos… ${n + 1} de ${job.courses.length}: ${course.title}`);
     const data = await chrome.tabs.sendMessage(job.tabId, {
@@ -832,15 +969,18 @@ async function readCourses(job) {
       continue;
     }
     const base = data.course || course.title;
-    const repeats = (titles.get(base.toLowerCase()) || 0) + 1;
-    titles.set(base.toLowerCase(), repeats);
-    const found = DownskoolLessons.courseItems(data.lessons, {
-      text: !!job.text, course: repeats > 1 ? `${base} (${repeats})` : base, courseUrl: data.url,
-    });
-    if (found.length) items.push(...found);
-    else skipped.push({ title: course.title, error: "no tiene lecciones que puedas descargar" });
+    let title = base;
+    for (let n = 2; used.has(title.toLowerCase()); n++) title = `${base} (${n})`;
+    const found = DownskoolLessons.courseItems(data.lessons, { text: !!job.text, course: title, courseUrl: data.url });
+    if (found.length) {
+      used.add(title.toLowerCase());
+      items.push(...found);
+      outlines[title] = { url: data.url, lessons: DownskoolLessons.outlineOf(data.lessons) };
+    } else {
+      skipped.push({ title: course.title, error: "no tiene lecciones que puedas descargar" });
+    }
   }
-  return { items, skipped };
+  return { items, skipped, outlines };
 }
 
 async function main() {
@@ -854,6 +994,7 @@ async function main() {
     const read = await readCourses(job);
     job.items = read.items;
     job.skipped = read.skipped;
+    job.outlines = read.outlines;
     if (!job.items.length) {
       throw new Error(`no hay nada que descargar. ${read.skipped.map((c) => `${c.title}: ${c.error}`).join(" · ")}`);
     }
@@ -862,6 +1003,8 @@ async function main() {
   }
   const total = job.items.length;
   const parallel = Math.min(3, Math.max(1, Number(job.parallel) || 1), total);
+  // El índice solo aplica a descargas de curso (hay un mapa de lecciones).
+  const makesIndex = !!(job.outlines && Object.keys(job.outlines).length);
   // Varios cursos a la vez: cada lección trae su curso (item.course).
   const courses = [...new Set(job.items.map((item) => item.course || job.course || ""))];
 
@@ -869,6 +1012,7 @@ async function main() {
   $("options").textContent = `Formato: ${FORMAT_LABEL[job.format]}` +
     (AUDIO_ONLY.has(job.format) ? " (solo audio)" : ` · Calidad: ${job.quality === "best" ? "máxima" : `${job.quality}p`}`) +
     (job.text ? " · Con el texto de cada lección" : "") +
+    (makesIndex && job.index ? " · Con índice" : "") +
     (parallel > 1 ? ` · ${parallel} a la vez` : "");
   document.title = `downskool · ${$("name").textContent}`;
 
@@ -909,6 +1053,8 @@ async function main() {
   const place = (destDir ? destPath : "tu carpeta de descargas") + (root ? ` › ${root}` : "");
 
   const stats = { ok: 0, failed: 0, empty: 0, cancelled: 0 };
+  // Qué pasó con cada elemento, para el índice del curso.
+  const results = job.items.map(() => ({ state: "cancelled", files: [], link: "", error: "", text: null }));
   const external = [];
   const progress = new Array(total).fill(0);
   let finished = 0;
@@ -925,6 +1071,7 @@ async function main() {
       row.className = className;
     };
     const base = lessonPath(item, folderOf(item));
+    const result = results[i];
     let texted = ""; // se añade al estado de la fila
     try {
       await checkpoint();
@@ -938,10 +1085,15 @@ async function main() {
         }
       }
       await checkpoint();
+      if (lesson) result.text = lesson.text || null;
       if (job.text && item.lessonId) {
         try {
           if (!lesson) throw lessonError;
-          if (await saveLessonText(item, lesson, base)) texted = " · texto guardado";
+          const file = await saveLessonText(item, lesson, base);
+          if (file) {
+            result.files.push(file);
+            texted = " · texto guardado";
+          }
         } catch (err) {
           if (err.cancelled) throw err;
           texted = ` · no se pudo guardar el texto (${err.message})`;
@@ -952,6 +1104,7 @@ async function main() {
         // Lección de solo texto.
         const done = texted === " · texto guardado";
         show(done ? "✓ texto guardado (no tiene video)" : `— sin video${texted || " ni texto"}`, done ? "ok" : "muted");
+        result.state = done ? "saved" : "empty";
         if (done) stats.ok++;
         else stats.empty++;
         return;
@@ -959,29 +1112,39 @@ async function main() {
       if (src.type === "external") {
         external.push({ index: i, title: item.title, url: src.url, output: base, reason: "" });
         show(`→ con yt-dlp (abajo)${texted}`, "muted");
+        result.state = "external";
+        result.link = src.url;
         return;
       }
       show("descargando…", "muted");
-      const note = await processItem(src, base, job, (p, text) => {
+      const { note, files } = await processItem(src, base, job, (p, text) => {
         progress[i] = Math.min(1, p);
         show(`descargando… ${text}`, "muted");
         refresh();
       });
+      result.files.unshift(...files); // el video, antes que el texto
+      result.note = note || "";
+      result.state = "saved";
       show(`✓ ${note || "listo"}${texted}`, "ok");
       stats.ok++;
     } catch (err) {
       if (err.cancelled || cancelled()) {
         show(`— cancelado${texted}`, "muted");
+        result.state = "cancelled";
         stats.cancelled++;
         return;
       }
+      result.error = err.message;
       // Si había un enlace externo (Vimeo, Loom...), yt-dlp puede intentarlo.
       const link = err.link || item.videoLink;
       if (link && /^https?:/.test(link)) {
         external.push({ index: i, title: item.title, url: link, output: base, reason: err.message });
         show(`✗ ${err.message} → prueba con yt-dlp (abajo)${texted}`, "err");
+        result.state = "external";
+        result.link = link;
       } else {
         show(`✗ ${err.message}${texted}`, "err");
+        result.state = "failed";
         stats.failed++;
       }
     }
@@ -1019,6 +1182,23 @@ async function main() {
     }
   };
   await Promise.all(Array.from({ length: parallel }, worker));
+
+  // Índice y texto completo de cada curso. Se escribe también al cancelar, con lo
+  // que se alcanzó a descargar; `finishing` deja que las escrituras pasen.
+  let docNotes = [];
+  if (makesIndex && (job.index || job.fullText)) {
+    const wasCancelled = cancelled();
+    finishing = true;
+    status(wasCancelled ? "Guardando el índice de lo descargado…" : "Creando el índice…");
+    try {
+      const folders = new Map([...courseFolder].map(([title, name]) => [title, `${[root, name].filter(Boolean).join("/")}/`]));
+      docNotes = await writeCourseDocs(job, folders, results);
+    } catch (err) {
+      docNotes = [`no se pudo crear el índice (${err.message})`];
+    } finally {
+      finishing = false;
+    }
+  }
   window.removeEventListener("beforeunload", confirmLeave);
   $("controls").hidden = true;
 
@@ -1030,7 +1210,8 @@ async function main() {
   if (stats.cancelled) parts.push(`${stats.cancelled} cancelado(s)`);
   const skipped = job.skipped || [];
   if (skipped.length) parts.push(`${skipped.length} curso(s) sin descargar: ${skipped.map((c) => `${c.title} (${c.error})`).join("; ")}`);
-  const allGood = stats.failed === 0 && !skipped.length && external.every((x) => !x.reason);
+  parts.push(...docNotes);
+  const allGood = stats.failed === 0 && !skipped.length && external.every((x) => !x.reason) && docNotes.every((note) => !/^no se pudo/.test(note));
   status(`${cancelled() ? "Cancelado: " : allGood ? "¡Listo! " : "Terminado: "}${parts.join(" · ")}.`);
   external.sort((x, y) => x.index - y.index);
   if (external.length) await renderYtDlp(external, job);

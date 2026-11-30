@@ -13,7 +13,7 @@ function cleanTitle(t) {
 
 // ---------- opciones (se recuerdan entre usos) ----------
 
-const prefs = { format: "mp4", quality: "best", dest: "", text: true, parallel: 2 };
+const prefs = { format: "mp4", quality: "best", dest: "", text: true, parallel: 2, index: true, fullText: false };
 
 async function loadPrefs() {
   try {
@@ -25,6 +25,8 @@ async function loadPrefs() {
   $("parallel").value = String(Math.min(3, Math.max(1, Number(prefs.parallel) || 2)));
   $("dest").value = prefs.dest || "";
   $("text").checked = prefs.text !== false;
+  $("index").checked = prefs.index !== false;
+  $("fulltext").checked = prefs.fullText === true;
   syncQuality();
   syncDest();
 }
@@ -64,6 +66,14 @@ $("text").addEventListener("change", () => {
   prefs.text = $("text").checked;
   savePrefs();
 });
+$("index").addEventListener("change", () => {
+  prefs.index = $("index").checked;
+  savePrefs();
+});
+$("fulltext").addEventListener("change", () => {
+  prefs.fullText = $("fulltext").checked;
+  savePrefs();
+});
 
 // ---------- trabajos de descarga ----------
 
@@ -72,7 +82,7 @@ async function startJob(tabId, course, items, extra = {}) {
   const jobId = `job:${Date.now()}`;
   const job = {
     tabId, course, items, format: prefs.format, quality: prefs.quality, dest: prefs.dest, text: prefs.text,
-    parallel: prefs.parallel, ...extra,
+    parallel: prefs.parallel, index: prefs.index !== false, fullText: prefs.fullText === true, ...extra,
   };
   await chrome.storage.session.set({ [jobId]: job });
   chrome.tabs.create({ url: chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(jobId)}`) });
@@ -153,7 +163,13 @@ function renderCourse(tab, data) {
     const items = boxes
       .filter((b) => b.checked && !b.disabled)
       .map((b) => DownskoolLessons.toItem(lessons[Number(b.dataset.index)], Number(b.dataset.index)));
-    startJob(tab.id, course, items);
+    // El mapa completo del curso, para el índice (incluye lo que no se descarga).
+    const url = new URL(tab.url);
+    url.searchParams.delete("md");
+    url.hash = "";
+    startJob(tab.id, course, items, {
+      outlines: course ? { [course]: { url: url.href, lessons: DownskoolLessons.outlineOf(lessons) } } : {},
+    });
   });
   syncTextOnly();
   return true;
