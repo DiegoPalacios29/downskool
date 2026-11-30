@@ -18,14 +18,18 @@
       </div>
     </section>
     <progress id="bar" max="1" value="0"></progress>
-    <p id="detail" class="muted small"></p>
-    <ol id="queue"></ol>
+    <div id="controls" class="row" hidden>
+      <button id="pause" class="plain">Pausar</button>
+      <button id="cancel" class="plain">Cancelar</button>
+    </div>
+    <div id="queue"></div>
     <p class="muted small">No cierres esta pestaña ni la pestaña de Skool hasta que termine.</p>
     <section id="ytdlp" hidden></section>
   </main>
   <script src="vendor/mux.min.js"></script>
   <script src="hls.js"></script>
   <script src="ytdlp.js"></script>
+  <script src="wistia.js"></script>
   <script src="dest.js"></script>
   <script src="lessontext.js"></script>
   <script src="downloader.js"></script>

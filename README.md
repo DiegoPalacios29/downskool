@@ -11,9 +11,15 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
 - **Formato:** video **MP4**, o solo audio en **MP3**, **M4A** (AAC, sin recodificar) o
   **WAV**. Para solo audio se baja la versión más liviana del stream, así es más rápido.
 - **Calidad:** máxima, 1080p, 720p, 480p o 360p (la más cercana sin pasarse).
-- **Cola de descargas:** se abre una pestaña que baja los videos uno por uno, con
-  progreso y el estado de cada lección. Se guardan por módulo:
+- **Cola de descargas:** se abre una pestaña que baja los videos, con el progreso y el
+  estado de cada lección. Se guardan por módulo:
   `Descargas/<Curso>/01 - <Módulo>/01 - <Lección>.mp4`.
+- **A la vez:** baja 1, 2 o 3 lecciones al mismo tiempo.
+- **Pausar y cancelar:** la cola se puede pausar y reanudar, o cancelar. Al cancelar no
+  quedan archivos a medias y lo ya descargado se conserva. Una pausa larga puede hacer
+  que caduque el enlace de un video a medias: esa lección dará error y basta repetirla.
+- **Todos los cursos:** en la portada del *Classroom* el panel lista los cursos de la
+  comunidad; marcas los que quieras y se descargan uno tras otro, cada uno en su carpeta.
 - **Guardar en:** una subcarpeta de Descargas (escribe su nombre, p. ej. `Cursos`) o
   cualquier otra carpeta del disco (pega su ruta, p. ej.
   `C:\Users\tú\Documents\Cursos`). Ver [Carpeta de destino](#carpeta-de-destino).
@@ -27,9 +33,10 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
 
 | Origen del video | Soporte |
 | --- | --- |
-| Videos nativos de Skool (`stream.video.skool.com`, HLS) | ✅ en el navegador |
+| Videos nativos de Skool (`stream.video.skool.com`, HLS) | ✅ en el navegador; el MP4 se escribe a medida que baja, así que la duración del video no importa |
 | Vimeo | ✅ en el navegador (une video y audio en un MP4); si Vimeo lo bloquea, se ofrece el comando de yt-dlp |
 | Loom | ✅ en el navegador (si el video es público o tienes acceso); si falla, comando de yt-dlp |
+| Wistia | ✅ en el navegador (MP4 en la calidad elegida); si falla, comando de yt-dlp |
 | MP4 directos | ✅ |
 | YouTube | ✅ con yt-dlp (el navegador no puede: YouTube lo impide y cambia sus protecciones a menudo) |
 | Lecciones sin acceso (🔒) o streams cifrados / DRM | ❌ |
@@ -81,7 +88,7 @@ Para actualizar: `git pull` en la carpeta y el botón **Recargar** de la extensi
 ## Desarrollo
 
 ```bash
-npm test         # pruebas del lector HLS, yt-dlp, carpeta de destino y texto de lecciones
+npm test         # pruebas del lector HLS, yt-dlp, Wistia, carpeta de destino y texto de lecciones
 npm run vendor   # regenera src/vendor/mediabunny.bundle.mjs
 npm run zip      # genera downskool.zip para distribuir
 ```
@@ -90,9 +97,11 @@ Estructura:
 
 - `src/background.js`: service worker. Detecta streams `.m3u8`/`.mp4` en la red y añade
   el Referer de Skool a las descargas de la extensión.
-- `src/content.js`: lee `__NEXT_DATA__` de Skool para listar lecciones y resolver el video de cada una.
-- `src/popup.*`: panel con formato, calidad y la lista de lecciones.
-- `src/downloader.*`: cola de descargas, descarga HLS en paralelo y escritura en la carpeta elegida.
+- `src/content.js`: lee `__NEXT_DATA__` de Skool para listar cursos y lecciones y resolver el video de cada una.
+- `src/popup.*`: panel con las opciones y la lista de lecciones o de cursos.
+- `src/downloader.*`: cola de descargas (varias lecciones a la vez, pausa y cancelación), descarga HLS
+  en paralelo y escritura directa a disco.
+- `src/wistia.js`: elige el archivo de un video de Wistia.
 - `src/dest.js`: interpreta el destino escrito en el panel.
 - `src/lessontext.js`: convierte el texto de una lección a Markdown.
 - `src/convert.mjs`: conversión de formatos y unión de video + audio con mediabunny.
@@ -108,6 +117,8 @@ Skool es una app Next.js y cada página trae sus datos en `<script id="__NEXT_DA
   `metadata.videoId` indica un video nativo y `metadata.videoLink` uno externo.
   `metadata.desc` es el texto de la lección (`[v2]` + JSON del editor, o texto plano) y
   `metadata.resources` sus archivos y enlaces adjuntos.
+- En la portada del Classroom, `props.pageProps.allCourses` es la lista de cursos; cada uno
+  se abre en `/<comunidad>/classroom/<name>`.
 - Al abrir una lección (`?md=<id>`), `props.pageProps.video` trae `playbackId` y
   `playbackToken`, y el stream es
   `https://stream.video.skool.com/<playbackId>.m3u8?token=<playbackToken>`.

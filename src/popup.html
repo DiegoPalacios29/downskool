@@ -28,6 +28,13 @@
         <option value="360">360p</option>
       </select>
     </label>
+    <label class="narrow" title="Cuántas lecciones se descargan al mismo tiempo">A la vez
+      <select id="parallel">
+        <option value="1">1</option>
+        <option value="2">2</option>
+        <option value="3">3</option>
+      </select>
+    </label>
   </section>
 
   <section class="extra">
@@ -51,6 +58,16 @@
     <ul id="lessons"></ul>
     <p id="note" class="muted small" hidden></p>
   </section>
+
+  <details id="courses" hidden>
+    <summary>Todos los cursos de la comunidad <span id="courses-count" class="muted"></span></summary>
+    <div class="row toolbar">
+      <label><input type="checkbox" id="courses-all" checked /> Todos</label>
+      <button id="courses-download" class="primary">Descargar cursos</button>
+    </div>
+    <ul id="courses-list"></ul>
+    <p id="courses-status" class="muted small" hidden></p>
+  </details>
 
   <section id="current" hidden>
     <h2>Video de esta lección</h2>
