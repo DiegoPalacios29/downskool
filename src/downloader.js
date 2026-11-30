@@ -180,6 +180,33 @@ async function readStep(reader, host) {
   }
 }
 
+// Lee entero el cuerpo de una respuesta, vigilando que no deje de llegar.
+async function readBody(res, host) {
+  if (!res.body) return new Uint8Array(await res.arrayBuffer());
+  const reader = res.body.getReader();
+  const parts = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await readStep(reader, host);
+      if (done) break;
+      parts.push(value);
+      size += value.byteLength;
+    }
+  } catch (err) {
+    reader.cancel().catch(() => {}); // no dejar la conexión abierta
+    throw err;
+  }
+  if (parts.length === 1) return parts[0];
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    all.set(part, at);
+    at += part.byteLength;
+  }
+  return all;
+}
+
 function fatalHttp(url, res) {
   // 403: casi siempre, no tienes acceso a esa lección (curso bloqueado). Un token
   // caducado suele dar 401/410, aunque Skool a veces también responde 403.
@@ -201,12 +228,19 @@ async function fetchWithRetry(url, { range, as = "bytes", init = {} } = {}, trie
       // (`credentials` va al final: nada de lo que se pase en `init` puede cambiarlo.)
       limit = limited(TIMING.fetch);
       const res = await fetch(url, { ...init, headers, signal: limit.signal, credentials: "omit" });
+      // Con las cabeceras recibidas ese tiempo deja de contar: con una conexión lenta el
+      // cuerpo puede tardar más, y solo se corta si deja de llegar (readBody).
+      limit.done();
       if (res.url) webUrl(res.url); // también el destino de una redirección
       if ([401, 403, 410].includes(res.status)) throw fatalHttp(url, res);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      if (as === "text") return await res.text();
-      if (as === "json") return await res.json();
-      return new Uint8Array(await res.arrayBuffer());
+      if (!res.ok) {
+        if (res.body) res.body.cancel().catch(() => {});
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const bytes = await readBody(res, new URL(url).hostname);
+      if (as === "text") return new TextDecoder().decode(bytes);
+      if (as === "json") return JSON.parse(new TextDecoder().decode(bytes));
+      return bytes;
     } catch (err) {
       if (cancelled()) throw cancelError();
       if (err.fatal) throw err;
@@ -222,16 +256,22 @@ async function fetchWithRetry(url, { range, as = "bytes", init = {} } = {}, trie
 // Baja un archivo completo a memoria, con progreso (para convertirlo después).
 // Abre una descarga larga: las cabeceras tienen que llegar en TIMING.fetch; después, la
 // lectura se vigila trozo a trozo (readStep). Devuelve la respuesta.
+// Si no llegan a tiempo se prueba una vez más; si tampoco, el error lleva `timeout`
+// (no es lo mismo que un servidor que no deja leer: ese falla al momento).
 async function fetchHead(url) {
-  const limit = limited(TIMING.fetch);
-  try {
-    return await fetch(url, { credentials: "omit", signal: limit.signal });
-  } catch (err) {
-    if (limit.expired() && !cancelled()) throw new Error(`${new URL(url).hostname} no respondió en ${Math.round(TIMING.fetch / 1000)} s`);
-    throw err;
-  } finally {
-    // Con las cabeceras ya recibidas, el tiempo máximo deja de contar (el cuerpo puede tardar lo que haga falta).
-    limit.done();
+  for (let attempt = 1; ; attempt++) {
+    const limit = limited(TIMING.fetch);
+    try {
+      return await fetch(url, { credentials: "omit", signal: limit.signal });
+    } catch (err) {
+      if (!limit.expired() || cancelled()) throw err;
+      if (attempt >= 2) {
+        throw Object.assign(new Error(`${new URL(url).hostname} no respondió en ${Math.round(TIMING.fetch / 1000)} s; vuelve a intentarlo`), { timeout: true });
+      }
+    } finally {
+      // Con las cabeceras ya recibidas, el tiempo máximo deja de contar (el cuerpo puede tardar lo que haga falta).
+      limit.done();
+    }
   }
 }
 
@@ -343,6 +383,9 @@ function lessonCourseUrl(job, item) {
 
 const NO_ANSWER = Symbol("sin respuesta");
 let waking = null; // recuperación en curso (una sola aunque fallen varias lecciones a la vez)
+let deaf = 0;      // preguntas seguidas que no contestó ni después de despertarla
+let lastWake = 0;  // cuándo se la recargó por última vez
+let awakeId = "";  // con qué nombre pide esta página el "no dormirse"
 
 /**
  * La pestaña de Skool no contesta: el navegador la puso en reposo, se recargó la
@@ -365,8 +408,9 @@ function wakeSkool(job) {
       await chrome.tabs.reload(job.tabId);
       await Promise.race([loaded, after(TIMING.reload)]);
       await after(1200); // el código de la extensión entra cuando la página termina de cargar
-      chrome.tabs.sendMessage(job.tabId, { type: "keep-awake", on: true }).catch(() => {});
+      chrome.tabs.sendMessage(job.tabId, { type: "keep-awake", on: true, id: awakeId }).catch(() => {});
     } catch { /* no hay pestaña que recargar: el siguiente intento dirá que no responde */ } finally {
+      lastWake = Date.now();
       waking = null;
     }
   })();
@@ -384,14 +428,24 @@ async function askSkool(job, message, wait = TIMING.ask) {
   for (let attempt = 1; ; attempt++) {
     await checkpoint();
     if (waking) await waking; // otra lección ya la está despertando
+    // Si ya se la recargó hace poco y siguió sin contestar, no se recarga otra vez por
+    // cada lección ni se espera tanto: se pregunta, y si contesta todo vuelve a lo normal.
+    const hopeless = deaf >= 2 && Date.now() - lastWake < TIMING.ask * 5;
     const answer = await Promise.race([
       chrome.tabs.sendMessage(job.tabId, message).then((value) => (value === undefined ? NO_ANSWER : value), () => NO_ANSWER),
-      after(wait, NO_ANSWER),
+      after(hopeless ? Math.min(wait, TIMING.ask / 4) : wait, NO_ANSWER),
       whenCancelled.then(() => NO_ANSWER),
     ]);
     if (cancelled() && !finishing) throw cancelError();
-    if (answer !== NO_ANSWER) return answer;
-    if (attempt >= 2 || cancelled()) return null;
+    if (answer !== NO_ANSWER) {
+      deaf = 0;
+      return answer;
+    }
+    if (cancelled()) return null;
+    if (attempt >= 2 || hopeless) {
+      deaf++;
+      return null;
+    }
     await wakeSkool(job);
   }
 }
@@ -409,6 +463,7 @@ async function fetchLesson(job, item) {
 // ---------- aviso si la cola no avanza ----------
 let lastProgress = Date.now();
 let working = false;
+let sleepAgain = async () => {}; // deshace stayAwake (también si la página termina con error)
 
 /**
  * Vigila que la cola avance. Si pasa un rato sin ningún cambio (y no está en pausa),
@@ -459,7 +514,9 @@ function stayAwake(job) {
   const held = new Promise((resolve) => {
     release = resolve;
   });
-  if (navigator.locks) navigator.locks.request(`downskool-trabajo-${Date.now()}`, () => held).catch(() => {});
+  // Nombre propio de esta página: dos colas a la vez no se sueltan la una a la otra.
+  awakeId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  if (navigator.locks) navigator.locks.request(`downskool-trabajo-${awakeId}`, () => held).catch(() => {});
   const mine = chrome.tabs.getCurrent().then((tab) => (tab ? tab.id : null), () => null);
   const pin = (id, on) => {
     if (Number.isInteger(id)) chrome.tabs.update(id, { autoDiscardable: !on }).catch(() => {});
@@ -467,16 +524,19 @@ function stayAwake(job) {
   mine.then((id) => pin(id, true));
   const remind = () => {
     pin(job.tabId, true);
-    chrome.tabs.sendMessage(job.tabId, { type: "keep-awake", on: true }).catch(() => {});
+    chrome.tabs.sendMessage(job.tabId, { type: "keep-awake", on: true, id: awakeId }).catch(() => {});
   };
   remind();
   const timer = setInterval(remind, TIMING.awake);
+  let undone = false;
   return async () => {
+    if (undone) return;
+    undone = true;
     clearInterval(timer);
     release();
     pin(await mine, false);
     pin(job.tabId, false);
-    chrome.tabs.sendMessage(job.tabId, { type: "keep-awake", on: false }).catch(() => {});
+    chrome.tabs.sendMessage(job.tabId, { type: "keep-awake", on: false, id: awakeId }).catch(() => {});
   };
 }
 
@@ -1014,8 +1074,10 @@ async function streamToFolder(url, relative, onProgress) {
   let res;
   try {
     res = await fetchHead(url);
-  } catch {
+  } catch (err) {
     if (cancelled()) throw cancelError();
+    // Un servidor que tarda no es un servidor que no deja leer: se dice, para reintentarlo.
+    if (err.timeout) throw err;
     return null;
   }
   if ([401, 403, 410].includes(res.status)) throw fatalHttp(url, res);
@@ -1249,8 +1311,9 @@ async function saveUrl(url, placeFor, { fallback = true, existing = null } = {})
   let res = null;
   try {
     res = await fetchHead(url);
-  } catch {
+  } catch (err) {
     if (cancelled()) throw cancelError();
+    if (err.timeout) throw err; // tarda en contestar: el navegador tampoco podría bajarlo
   }
   if (res) {
     const drop = () => res.body && res.body.cancel().catch(() => {});
@@ -2058,7 +2121,7 @@ async function main() {
     job.tabId = await skoolTab(job.tabId);
   }
   // Que el navegador no ponga en reposo esta pestaña ni la de Skool mientras dura.
-  const sleepAgain = stayAwake(job);
+  sleepAgain = stayAwake(job);
   watchProgress();
   lessonFolders = !!job.lessonFolders;
   if (job.courses) {
@@ -2443,6 +2506,8 @@ async function main() {
 
   // Índice y texto completo de cada curso. Se escribe también al cancelar, con lo
   // que se alcanzó a descargar; `finishing` deja que las escrituras pasen.
+  working = false; // las descargas terminaron: el aviso de "no avanza" ya no aplica
+  $("notice").hidden = true;
   let docNotes = [];
   if (makesIndex && (job.index || job.fullText)) {
     const wasCancelled = cancelled();
@@ -2684,4 +2749,7 @@ function el(tag, className, text) {
 main().catch((err) => {
   status(`Error: ${err.message}`);
   document.body.classList.add("error");
+  working = false;
+  $("notice").hidden = true;
+  sleepAgain().catch(() => {});
 });

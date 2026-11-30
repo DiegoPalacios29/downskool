@@ -83,6 +83,10 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   comandos para copiar y pegar, como antes.
 - **Modo lección:** si un video no aparece en la lista, reprodúcelo unos segundos. La
   extensión detecta el stream en la red y lo muestra en *Video de esta lección*.
+- **Videos de una publicación** (por ejemplo, la grabación de un directo que alguien subió
+  a la comunidad): abre la publicación, dale a reproducir unos segundos y abre el panel.
+  Aparece en *Video de esta página* con su botón **Descargar**. Si el video trae
+  subtítulos, la casilla de la transcripción también sirve aquí.
 
 | Origen del video | Soporte |
 | --- | --- |
