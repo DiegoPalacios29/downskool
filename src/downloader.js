@@ -438,7 +438,16 @@ async function openDestination(dest) {
 }
 
 // Crea el archivo (y sus carpetas) sin pisar uno que ya exista: "nombre (1).ext".
-async function createFile(relative) {
+// De uno en uno: con varias lecciones a la vez, dos archivos con el mismo nombre
+// no deben ver los dos que "no existe" y acabar escribiendo en el mismo.
+let creating = Promise.resolve();
+function createFile(relative) {
+  const result = creating.then(() => createFileNow(relative));
+  creating = result.catch(() => {});
+  return result;
+}
+
+async function createFileNow(relative) {
   const parts = relative.split("/");
   const name = parts.pop();
   let dir = destDir;
@@ -634,7 +643,9 @@ async function startDownload(url, filename) {
   }
   saved.push({ id, relative: filename });
   activeDownloads.add(id);
+  // Si se canceló o se pausó mientras arrancaba, alcanzarla.
   if (cancelled()) chrome.downloads.cancel(id).catch(() => {});
+  else if (control.waiting) chrome.downloads.pause(id).catch(() => {});
   return id;
 }
 
@@ -706,7 +717,7 @@ async function finish(media, base, format, onProgress) {
   try {
     result = await run(videoChunks ? new Blob(videoChunks) : null);
   } catch (err) {
-    if (err.cancelled) throw err;
+    if (err.cancelled || cancelled()) throw cancelError();
     failure = err;
     // Plan B para MPEG-TS: pasarlo antes a MP4 con mux.js y convertir eso.
     if (videoChunks && container === "ts" && !/no tiene pista de audio/.test(err.message)) {
@@ -714,7 +725,7 @@ async function finish(media, base, format, onProgress) {
       try {
         result = await run(new Blob(transmuxToMp4(videoChunks)));
       } catch (err2) {
-        if (err2.cancelled) throw err2;
+        if (err2.cancelled || cancelled()) throw cancelError();
         failure = err2;
       }
     }
@@ -802,12 +813,53 @@ async function renderYtDlp(external, job) {
 
 // ---------- cola ----------
 
+// Varios cursos: pide a la pestaña de Skool las lecciones de cada uno.
+// Devuelve los elementos de la cola y los cursos que no se pudieron usar.
+async function readCourses(job) {
+  const items = [];
+  const skipped = [];
+  const titles = new Map(); // dos cursos con el mismo nombre se distinguen: "Curso (2)"
+  for (const [n, course] of job.courses.entries()) {
+    status(`Leyendo cursos… ${n + 1} de ${job.courses.length}: ${course.title}`);
+    const data = await chrome.tabs.sendMessage(job.tabId, {
+      type: "open-course", urls: course.urls, id: course.id, title: course.title,
+    }).catch(() => null);
+    if (!data || !data.lessons || !data.lessons.length) {
+      skipped.push({
+        title: course.title,
+        error: data ? data.error || "no tiene lecciones" : "no se pudo leer; recarga la página de Skool (F5) e inténtalo de nuevo",
+      });
+      continue;
+    }
+    const base = data.course || course.title;
+    const repeats = (titles.get(base.toLowerCase()) || 0) + 1;
+    titles.set(base.toLowerCase(), repeats);
+    const found = DownskoolLessons.courseItems(data.lessons, {
+      text: !!job.text, course: repeats > 1 ? `${base} (${repeats})` : base, courseUrl: data.url,
+    });
+    if (found.length) items.push(...found);
+    else skipped.push({ title: course.title, error: "no tiene lecciones que puedas descargar" });
+  }
+  return { items, skipped };
+}
+
 async function main() {
   const jobId = new URLSearchParams(location.search).get("job");
   const job = jobId && (await chrome.storage.session.get(jobId))[jobId];
   if (!job) throw new Error("No se encontró la lista de descargas. Vuelve a intentarlo desde el panel.");
   job.format = FORMAT_LABEL[job.format] ? job.format : "mp4";
   job.quality = job.quality || "best";
+  if (job.courses) {
+    $("name").textContent = `${job.courses.length} curso(s)`;
+    const read = await readCourses(job);
+    job.items = read.items;
+    job.skipped = read.skipped;
+    if (!job.items.length) {
+      throw new Error(`no hay nada que descargar. ${read.skipped.map((c) => `${c.title}: ${c.error}`).join(" · ")}`);
+    }
+    const count = new Set(job.items.map((item) => item.course)).size;
+    job.title = count === 1 ? job.items[0].course : `${count} cursos`;
+  }
   const total = job.items.length;
   const parallel = Math.min(3, Math.max(1, Number(job.parallel) || 1), total);
   // Varios cursos a la vez: cada lección trae su curso (item.course).
@@ -842,10 +894,18 @@ async function main() {
   destDir = await openDestination(dest);
   destPath = destDir ? dest.target : "";
   const root = destDir ? "" : dest.subdir;
-  const folderOf = (item) => {
-    const course = item.course || job.course;
-    return [root, course && safeName(course)].filter(Boolean).map((part) => `${part}/`).join("");
-  };
+  // Una carpeta por curso. Dos títulos distintos pueden dar el mismo nombre de
+  // carpeta (p. ej. "Curso A" y "Curso A?"): el segundo pasa a ser "Curso A (2)".
+  const courseFolder = new Map();
+  for (const title of courses) {
+    if (!title) continue;
+    const taken = new Set([...courseFolder.values()].map((name) => name.toLowerCase()));
+    let name = safeName(title);
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${safeName(title)} (${n})`;
+    courseFolder.set(title, name);
+  }
+  const folderOf = (item) => [root, courseFolder.get(item.course || job.course || "")]
+    .filter(Boolean).map((part) => `${part}/`).join("");
   const place = (destDir ? destPath : "tu carpeta de descargas") + (root ? ` › ${root}` : "");
 
   const stats = { ok: 0, failed: 0, empty: 0, cancelled: 0 };
@@ -962,14 +1022,14 @@ async function main() {
   window.removeEventListener("beforeunload", confirmLeave);
   $("controls").hidden = true;
 
-  const where = place + (courses.length === 1 && courses[0] ? ` › ${safeName(courses[0])}/` : courses.length > 1 ? ` (${courses.length} cursos)` : "");
+  const where = place + (courses.length === 1 && courses[0] ? ` › ${courseFolder.get(courses[0])}/` : courses.length > 1 ? ` (${courses.length} cursos)` : "");
   const parts = [`${stats.ok} de ${total} descargado(s) en ${where}`];
   if (external.length) parts.push(`${external.length} para bajar con yt-dlp (instrucciones abajo)`);
   if (stats.empty) parts.push(`${stats.empty} sin video ni texto`);
   if (stats.failed) parts.push(`${stats.failed} con error (revisa la lista)`);
   if (stats.cancelled) parts.push(`${stats.cancelled} cancelado(s)`);
   const skipped = job.skipped || [];
-  if (skipped.length) parts.push(`${skipped.length} curso(s) no se pudieron leer: ${skipped.map((c) => c.title).join(", ")}`);
+  if (skipped.length) parts.push(`${skipped.length} curso(s) sin descargar: ${skipped.map((c) => `${c.title} (${c.error})`).join("; ")}`);
   const allGood = stats.failed === 0 && !skipped.length && external.every((x) => !x.reason);
   status(`${cancelled() ? "Cancelado: " : allGood ? "¡Listo! " : "Terminado: "}${parts.join(" · ")}.`);
   external.sort((x, y) => x.index - y.index);

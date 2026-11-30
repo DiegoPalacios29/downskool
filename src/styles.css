@@ -87,7 +87,6 @@ button.plain { background: none; color: var(--accent); border: 1px solid var(--l
 #courses-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; border-top: 1px solid var(--line); }
 #courses-list li label { display: flex; align-items: center; gap: 8px; padding: 6px 2px; cursor: pointer; }
 #courses-list li.disabled label { cursor: default; color: var(--muted); }
-#courses-status { margin: 8px 0 0; word-break: break-word; }
 .check { display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; }
 
 /* Panel de yt-dlp */

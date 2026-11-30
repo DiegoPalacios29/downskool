@@ -165,7 +165,10 @@
         const data = await fetchNextData(url);
         const tree = propsOf(data).course;
         const root = tree && tree.course;
-        if (!root || (id && root.id !== id)) continue;
+        if (!root) continue;
+        // Tiene que ser el curso pedido: mismo id o, si no coincide, mismo título.
+        const same = (x, y) => !!x && String(x).trim().toLowerCase() === String(y || "").trim().toLowerCase();
+        if (id && root.id !== id && !same(title, root.metadata && root.metadata.title)) continue;
         return { ...listLessons(data, title), url };
       } catch (err) {
         error = err.message || String(err);
@@ -241,7 +244,16 @@
     if (msg.type === "list-lessons") {
       fetchNextData(location.href)
         .catch(() => parseNextData(document))
-        .then((data) => sendResponse({ ...listLessons(data), courses: listCourses(data) }))
+        .then((data) => {
+          const course = listLessons(data);
+          let courses = [];
+          try {
+            courses = listCourses(data);
+          } catch (err) {
+            console.warn("downskool: no se pudo leer la lista de cursos", err);
+          }
+          sendResponse({ ...course, courses });
+        })
         .catch((err) => sendResponse({ course: "", lessons: [], courses: [], error: String(err) }));
       return true;
     }
