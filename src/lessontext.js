@@ -50,7 +50,7 @@ function inline(nodes) {
     }
     if (node.type === "image") {
       const src = linkOf(node.attrs);
-      if (src) out += `![${(node.attrs && node.attrs.alt) || "imagen"}](${src})`;
+      if (src) out += `![${(node.attrs && node.attrs.alt) || "imagen"}](${imageLinks[src] || src})`;
       continue;
     }
     let text = typeof node.text === "string" ? node.text : inline(node.content);
@@ -124,69 +124,108 @@ function blocks(nodes, sep = "\n\n") {
 
 // Nivel del título bajo el que queda la descripción: sus encabezados van por debajo.
 let headingBase = 1;
+// Imágenes del texto que se guardaron junto a la lección: { dirección: enlace local }.
+let imageLinks = {};
 
-function descMarkdown(desc, depth = 1) {
+function descMarkdown(desc, depth = 1, images = {}) {
   const doc = parseDesc(desc);
   headingBase = depth;
+  imageLinks = images || {};
   try {
     return (typeof doc === "string" ? doc : blocks(doc)).trim();
   } finally {
     headingBase = 1;
+    imageLinks = {};
   }
 }
 
-// Recursos adjuntos: [{ title, url }]. `url` queda vacío si es un archivo subido
-// a Skool (solo se puede bajar desde la página de la lección).
-function parseResources(raw) {
+// Direcciones de las imágenes que hay dentro del texto de una lección, sin repetir.
+function imageUrls(desc) {
+  const doc = parseDesc(desc);
+  const out = [];
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) return node.forEach(visit);
+    if (node.type === "image") {
+      const src = linkOf(node.attrs);
+      if (src && !out.includes(src)) out.push(src);
+    }
+    visit(node.content);
+  };
+  if (typeof doc !== "string") visit(doc);
+  return out;
+}
+
+// Recursos adjuntos: [{ title, url, fileId, fileName }]. `url` queda vacío si es
+// un archivo subido a Skool; entonces `fileId` es su identificador (si se
+// reconoce) y hay que pedirle a Skool un enlace temporal para bajarlo.
+// `fileName` es el nombre real del archivo, si viene aparte del título.
+function resourceList(raw) {
   let value = raw;
   if (typeof value === "string") value = parseJson(value) ?? value;
   const out = [];
   const visit = (item) => {
     if (!item) return;
     if (typeof item === "string") {
-      for (const m of item.matchAll(/https?:\/\/[^\s"'<>\\]+/g)) out.push({ title: "", url: m[0] });
+      for (const m of item.matchAll(/https?:\/\/[^\s"'<>\\]+/g)) out.push({ title: "", url: m[0], fileId: "", fileName: "" });
     } else if (Array.isArray(item)) {
       item.forEach(visit);
     } else if (typeof item === "object") {
       const pick = (keys) => keys.map((k) => item[k]).find((v) => typeof v === "string" && v.trim());
-      const title = pick(["title", "name", "label", "file_name", "fileName"]) || "";
-      const url = [pick(["downloadUrl", "download_url", "url", "link", "href"]),
-        ...Object.values(item)].find((v) => typeof v === "string" && URL_RE.test(v)) || "";
-      if (title || url) out.push({ title: title.trim(), url });
+      const isId = (v) => typeof v === "string" && /^[\w-]{6,}$/.test(v);
+      const fileName = (pick(["file_name", "fileName", "filename"]) || "").trim();
+      const title = (pick(["title", "name", "label"]) || fileName).trim();
+      // El enlace, en sus campos habituales. Un "id" suelto solo cuenta como
+      // archivo si el recurso tiene título (si no, puede ser un contenedor).
+      const named = [pick(["downloadUrl", "download_url", "url", "link", "href"])].find((v) => typeof v === "string" && URL_RE.test(v)) || "";
+      const fileId = named ? "" : [pick(["file_id", "fileId", "fileID", "file"]), title ? item.id : ""].find(isId) || "";
+      // Sin enlace conocido ni archivo: cualquier otra dirección que traiga.
+      const url = named || (fileId ? "" : Object.values(item).find((v) => typeof v === "string" && URL_RE.test(v)) || "");
+      if (title || url || fileId) out.push({ title, url, fileId, fileName });
       else Object.values(item).forEach(visit);
     }
   };
   visit(value);
-  return out.filter((r, i) => out.findIndex((x) => x.title === r.title && x.url === r.url) === i);
+  return out.filter((r, i) => out.findIndex((x) => x.title === r.title && x.url === r.url && x.fileId === r.fileId) === i);
 }
+
+// Lo mismo, solo con título y enlace.
+const parseResources = (raw) => resourceList(raw).map(({ title, url }) => ({ title, url }));
 
 /**
  * Texto de una lección como sección de un documento, o "" si no tiene texto ni
  * recursos. `depth` es el nivel de su título (1 = "#"); lo demás va por debajo.
  * @param {{ title?: string, desc?: any, resources?: any, url?: string }} lesson
+ * @param {number} [depth]
+ * @param {{ files?: object, images?: object }} [local]  lo que se guardó junto a la
+ *   lección: files[posición del recurso] e images[dirección] son enlaces locales.
  */
-function lessonSection({ title, desc, resources, url } = {}, depth = 1) {
+function lessonSection({ title, desc, resources, url } = {}, depth = 1, local = {}) {
   const level = Math.min(5, Math.max(1, depth));
-  const body = descMarkdown(desc, level);
-  const files = parseResources(resources);
+  const body = descMarkdown(desc, level, local.images);
+  const files = resourceList(resources);
+  const saved = local.files || {};
   if (!body && !files.length) return "";
   const parts = [`${"#".repeat(level)} ${title || "Lección"}`];
   if (url) parts.push(`Lección en Skool: ${url}`);
   if (body) parts.push(body);
   if (files.length) {
-    parts.push(`${"#".repeat(level + 1)} Recursos`, files.map((r) =>
-      r.url ? `- ${r.title && r.title !== r.url ? `[${r.title}](${r.url})` : r.url}`
-        : `- ${r.title} (archivo adjunto: descárgalo desde la lección en Skool)`).join("\n"));
+    parts.push(`${"#".repeat(level + 1)} Recursos`, files.map((r, i) => {
+      const name = r.title || "Archivo adjunto";
+      if (saved[i]) return `- [${name}](${saved[i]})${r.url ? ` (original: ${r.url})` : ""}`;
+      if (r.url) return `- ${r.title && r.title !== r.url ? `[${r.title}](${r.url})` : r.url}`;
+      return `- ${name} (archivo adjunto: descárgalo desde la lección en Skool)`;
+    }).join("\n"));
   }
   return parts.join("\n\n");
 }
 
 // Archivo .md completo de una lección, o "" si no tiene texto ni recursos.
-function lessonMarkdown(lesson) {
-  const section = lessonSection(lesson, 1);
+function lessonMarkdown(lesson, local) {
+  const section = lessonSection(lesson, 1, local);
   return section ? `${section}\n` : "";
 }
 
-const DownskoolText = { descMarkdown, parseResources, lessonSection, lessonMarkdown };
+const DownskoolText = { descMarkdown, parseResources, resourceList, imageUrls, lessonSection, lessonMarkdown };
 if (typeof module !== "undefined") module.exports = DownskoolText;
 else self.DownskoolText = DownskoolText;
