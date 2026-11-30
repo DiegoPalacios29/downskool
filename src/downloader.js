@@ -1197,7 +1197,42 @@ function codeBlock(text) {
   return wrap;
 }
 
-async function renderYtDlp(external, job) {
+/**
+ * Archivos de doble clic (.bat) para los videos de yt-dlp: uno por carpeta de curso.
+ * Un video suelto (sin carpeta de curso) no lleva.
+ * @param {object[]} externals
+ * @param {object} job
+ * @param {boolean} [absolute]  el .bat no se va a guardar dentro de la carpeta del
+ *   curso (la carpeta elegida no lo admitió): lleva la ruta completa de esa carpeta.
+ * @returns {{ folder: string, text: string, count: number, left: number }[]}
+ */
+function courseBatches(externals, job, absolute = false) {
+  const groups = new Map();
+  for (const x of externals) {
+    if (!x.folder) continue;
+    if (!groups.has(x.folder)) groups.set(x.folder, []);
+    groups.get(x.folder).push(x);
+  }
+  const out = [];
+  for (const [folder, list] of groups) {
+    const bat = DownskoolYtDlp.ytdlpBatch({
+      videos: list.map((x) => ({ title: x.title, url: x.url, output: x.output.slice(folder.length) })),
+      format: job.format,
+      quality: job.quality,
+      dir: absolute ? `${destPath.replace(/[\\/]+$/, "")}\\${folder.replace(/\/+$/, "").replace(/\//g, "\\")}` : "",
+    });
+    if (bat) out.push({ folder, ...bat });
+  }
+  return out;
+}
+
+/**
+ * @param {object[]} external  videos para yt-dlp.
+ * @param {object} job
+ * @param {{ saved: string[], error: string }} bats  archivos de doble clic ya guardados
+ *   en la carpeta elegida, o el motivo por el que no se pudieron guardar.
+ */
+async function renderYtDlp(external, job, bats) {
   const dir = await downloadsDir();
   const commands = external.map((x) => DownskoolYtDlp.ytdlpCommand({
     url: x.url, output: x.output, format: job.format, quality: job.quality, dir,
@@ -1211,7 +1246,45 @@ async function renderYtDlp(external, job) {
   );
   const list = el("ul", "small", "");
   for (const x of external) list.append(el("li", "", `${x.title}${x.reason ? ` — ${x.reason}` : ""}`));
-  box.append(list,
+  box.append(list);
+
+  // Lo más fácil: el archivo de doble clic. En la carpeta elegida ya está guardado;
+  // en Descargas (o si la carpeta no lo admitió) se guarda con un botón.
+  const name = DownskoolYtDlp.YTDLP_BAT_NAME;
+  const pending = bats.saved.length ? [] : courseBatches(external, job, !!destDir);
+  if (bats.saved.length || pending.length) {
+    const several = (bats.saved.length || pending.length) > 1;
+    box.append(el("h3", "", "Lo más fácil: con doble clic"));
+    if (bats.saved.length) {
+      box.append(el("p", "", `En la carpeta ${several ? "de cada curso" : "del curso"} hay un archivo llamado «${name}». ` +
+        "Haz doble clic en él y los videos se descargan solos, junto a las demás lecciones."));
+    } else {
+      if (bats.error) box.append(el("p", "muted small", `No se pudo guardar el archivo en la carpeta del curso (${bats.error}). Guárdalo con este botón: irá a tu carpeta de Descargas y bajará los videos igualmente en la carpeta del curso.`));
+      else box.append(el("p", "", `Guarda este archivo en la carpeta ${several ? "de cada curso" : "del curso"} y haz doble clic en él: los videos se descargan solos, junto a las demás lecciones.`));
+      for (const bat of pending) {
+        const course = bat.folder.replace(/\/+$/, "").split("/").pop();
+        const btn = el("button", "bat", several ? `Guardar el archivo de «${course}»` : `Guardar «${name}»`);
+        btn.addEventListener("click", async () => {
+          const url = URL.createObjectURL(new Blob([bat.text], { type: "application/octet-stream" }));
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+          try {
+            await chrome.downloads.download({ url, filename: `${bat.folder}${name}`, conflictAction: "overwrite" });
+            btn.textContent = `Guardado en Descargas › ${bat.folder}`;
+          } catch (err) {
+            btn.textContent = `No se pudo guardar (${err.message})`;
+          }
+        });
+        box.append(btn);
+      }
+    }
+    box.append(el("p", "muted small", "Es un archivo de comandos creado por downskool con las mismas líneas de abajo. " +
+      "Si el navegador avisa de que ese tipo de archivo puede ser peligroso, elige «Conservar»; si Windows pregunta al abrirlo, elige «Ejecutar». " +
+      "La primera vez se ofrece a instalar yt-dlp."));
+    const left = pending.reduce((sum, bat) => sum + bat.left, 0) + (bats.left || 0);
+    if (left) box.append(el("p", "muted small", `${left} enlace(s) no van en el archivo porque no parecen direcciones normales: usa las líneas de abajo.`));
+    box.append(el("h2", "", "O hazlo a mano"));
+  }
+  box.append(
     el("h3", "", "1. Instálalo (solo la primera vez)"),
     el("p", "muted small", "En el Símbolo del sistema. Después ciérralo y ábrelo de nuevo."),
     codeBlock(DownskoolYtDlp.YTDLP_INSTALL.join("\n")),
@@ -1590,6 +1663,8 @@ async function main() {
   const folderOf = (item) => [root, courseFolder.get(item.course || job.course || "")]
     .filter(Boolean).map((part) => `${part}/`).join("");
   const place = (destDir ? destPath : "tu carpeta de descargas") + (root ? ` › ${root}` : "");
+  // Carpeta del curso de una lección ("" si es un video suelto, que no tiene).
+  const courseDir = (item) => (courseFolder.get(item.course || job.course || "") ? folderOf(item) : "");
 
   // Dos lecciones distintas con la misma ruta (mismo título y número) no pueden
   // usar "ya está descargado": la segunda se saltaría al terminar la primera.
@@ -1744,7 +1819,7 @@ async function main() {
         return;
       }
       if (src.type === "external") {
-        external.push({ index: orderOf(i), title: item.title, url: src.url, output: base, reason: "" });
+        external.push({ index: orderOf(i), title: item.title, url: src.url, output: base, reason: "", folder: courseDir(item) });
         show(`→ con yt-dlp (abajo)${extra()}`, unread ? "err" : "muted");
         result.state = "external";
         result.link = src.url;
@@ -1781,7 +1856,7 @@ async function main() {
       // Si había un enlace externo (Vimeo, Loom...), yt-dlp puede intentarlo.
       const link = err.link || item.videoLink;
       if (link && /^https?:/.test(link)) {
-        external.push({ index: orderOf(i), title: item.title, url: link, output: base, reason: err.message });
+        external.push({ index: orderOf(i), title: item.title, url: link, output: base, reason: err.message, folder: courseDir(item) });
         show(`✗ ${err.message} → prueba con yt-dlp (abajo)${extra()}`, "err");
         result.state = "external";
         result.link = link;
@@ -1826,6 +1901,9 @@ async function main() {
   };
   await Promise.all(Array.from({ length: parallel }, worker));
 
+  // Al reintentar, siguen en la lista los de yt-dlp de la primera vez.
+  const allExternal = [...((job.carried && job.carried.external) || []), ...external].sort((x, y) => x.index - y.index);
+
   // Índice y texto completo de cada curso. Se escribe también al cancelar, con lo
   // que se alcanzó a descargar; `finishing` deja que las escrituras pasen.
   let docNotes = [];
@@ -1843,15 +1921,31 @@ async function main() {
       finishing = false;
     }
   }
+  // Archivo de doble clic para los videos de yt-dlp, en la carpeta de cada curso. Con
+  // una carpeta elegida se guarda ahora; en Descargas, con un botón (el navegador
+  // pide confirmación para ese tipo de archivo y no se puede esperar a eso).
+  const bats = { saved: [], error: "", left: 0 };
+  if (destDir && allExternal.length) {
+    finishing = true;
+    try {
+      for (const bat of courseBatches(allExternal, job)) {
+        bats.saved.push(await saveBlob([bat.text], `${bat.folder}${DownskoolYtDlp.YTDLP_BAT_NAME}`, "application/octet-stream", { overwrite: true }));
+        bats.left += bat.left;
+      }
+    } catch (err) {
+      bats.saved = [];
+      bats.error = err.message;
+    } finally {
+      finishing = false;
+    }
+  }
   window.removeEventListener("beforeunload", confirmLeave);
   $("controls").hidden = true;
 
   const where = place + (courses.length === 1 && courses[0] ? ` › ${courseFolder.get(courses[0])}/` : courses.length > 1 ? ` (${courses.length} cursos)` : "");
   const parts = [`${stats.ok} de ${total} descargado(s) en ${where}`];
   if (stats.kept) parts.push(`${stats.kept} ya estaba(n) descargada(s)`);
-  // Al reintentar, siguen en la lista los de yt-dlp de la primera vez.
-  const allExternal = [...((job.carried && job.carried.external) || []), ...external].sort((x, y) => x.index - y.index);
-  if (allExternal.length) parts.push(`${allExternal.length} para bajar con yt-dlp (instrucciones abajo)`);
+  if (allExternal.length) parts.push(`${allExternal.length} para bajar con yt-dlp (${bats.saved.length ? "con doble clic; " : ""}instrucciones abajo)`);
   if (stats.empty) parts.push(`${stats.empty} sin nada que descargar`);
   if (stats.failed) parts.push(`${stats.failed} con error (revisa la lista)`);
   if (stats.cancelled) parts.push(`${stats.cancelled} cancelado(s)`);
@@ -1863,7 +1957,7 @@ async function main() {
   const allGood = stats.failed === 0 && stats.missed === 0 && stats.unread === 0 && !skipped.length &&
     external.every((x) => !x.reason) && docNotes.every((note) => !/^no se pud/.test(note));
   status(`${cancelled() ? "Cancelado: " : allGood ? "¡Listo! " : "Terminado: "}${parts.join(" · ")}.`);
-  if (allExternal.length) await renderYtDlp(allExternal, job);
+  if (allExternal.length) await renderYtDlp(allExternal, job, bats);
   chrome.storage.session.remove(jobId);
 
   // Reintentar solo lo que falló, se canceló o se quedó sin algún adjunto o sin revisar.

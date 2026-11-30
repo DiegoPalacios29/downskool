@@ -99,6 +99,7 @@ button.plain { background: none; color: var(--accent); border: 1px solid var(--l
 #ytdlp h2 { font-size: 16px; margin-bottom: 6px; }
 #ytdlp h3 { font-size: 14px; margin: 16px 0 4px; }
 #ytdlp ul { padding-left: 20px; }
+#ytdlp .bat { display: block; margin: 8px 0; }
 .code { position: relative; }
 .code pre {
   margin: 6px 0 0; padding: 10px 12px; padding-right: 84px; border-radius: 8px;

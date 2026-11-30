@@ -101,11 +101,13 @@ function batchUrl(link) {
  *   extensión, relativa a la carpeta donde se guarda el .bat ("01 - Módulo/03 - Clase").
  * @param {string} [p.format]  mp4 | m4a | mp3 | wav
  * @param {string|number} [p.quality]
+ * @param {string} [p.dir]  carpeta del curso (ruta completa), si el .bat no se va a
+ *   guardar dentro de ella. Sin esto, trabaja en la carpeta donde está el propio .bat.
  * @returns {{ text: string, count: number, left: number }|null}  text: el archivo (con
  *   saltos de línea de Windows); count: videos incluidos; left: los que se dejaron fuera
  *   porque su enlace no era de fiar. null si no queda ninguno que incluir.
  */
-function ytdlpBatch({ videos, format = "mp4", quality = "best" }) {
+function ytdlpBatch({ videos, format = "mp4", quality = "best", dir = "" }) {
   const list = (videos || []).map((video) => ({ ...video, url: batchUrl(video.url) })).filter((video) => video.url && video.output);
   if (!list.length) return null;
   const args = ytdlpFormatArgs(format, quality).map((a) => (a.startsWith("-") ? a : batQuoted(a))).join(" ");
@@ -113,7 +115,8 @@ function ytdlpBatch({ videos, format = "mp4", quality = "best" }) {
     "@echo off",
     "chcp 65001 >nul",
     "title downskool - videos con yt-dlp",
-    'cd /d "%~dp0"',
+    // "%~dp0" es la carpeta donde está este archivo.
+    dir ? `cd /d ${batQuoted(String(dir).replace(/[\\/]+$/, ""))} || goto sincarpeta` : 'cd /d "%~dp0"',
     "where yt-dlp >nul 2>nul || goto instalar",
     "where ffmpeg >nul 2>nul || goto instalar",
     "set fallos=0",
@@ -149,6 +152,9 @@ function ytdlpBatch({ videos, format = "mp4", quality = "best" }) {
     ":sinwinget",
     "echo Instala yt-dlp desde https://github.com/yt-dlp/yt-dlp y FFmpeg desde https://ffmpeg.org",
     "echo y vuelve a hacer doble clic en este archivo.",
+    "goto fin",
+    ":sincarpeta",
+    "echo No se encuentra la carpeta del curso. Vuelve a descargarlo con downskool.",
     ":fin",
     "echo.",
     "pause",

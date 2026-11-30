@@ -81,6 +81,10 @@ test("archivo .bat de doble clic para una carpeta de curso", () => {
   assert.equal(ytdlpBatch({ videos: [{ title: "x", url: "nada", output: "x" }] }), null);
   assert.equal(ytdlpBatch({ videos: [] }), null);
   assert.match(YTDLP_BAT_NAME, /\.bat$/);
+  // Con la carpeta del curso indicada (el .bat se guarda en otro sitio), entra en ella.
+  const elsewhere = ytdlpBatch({ dir: "C:\\Users\\dipal\\Documents\\Imperio 100%\\Curso\\", videos: [{ title: "x", url: "https://youtu.be/aaaaaaaaaaa", output: "01 - x" }] });
+  assert.ok(elsewhere.text.split("\r\n").includes('cd /d "C:\\Users\\dipal\\Documents\\Imperio 100%%\\Curso" || goto sincarpeta'));
+  assert.equal(elsewhere.text.includes("%~dp0"), false);
 });
 
 test("nada de lo que venga de Skool puede salirse de las comillas en el .bat", () => {
@@ -94,7 +98,7 @@ test("nada de lo que venga de Skool puede salirse de las comillas en el .bat", (
   }
   // Ninguna línea empieza por algo que no sea de la plantilla.
   const starts = new Set(bat.text.split("\r\n").filter(Boolean).map((line) => line.split(" ")[0]));
-  for (const word of starts) assert.ok(["@echo", "chcp", "title", "cd", "where", "set", "echo", "echo.", "yt-dlp", "if", "goto", ":listo", ":instalar", ":sinwinget", ":fin", "choice", "winget", "pause"].includes(word), word);
+  for (const word of starts) assert.ok(["@echo", "chcp", "title", "cd", "where", "set", "echo", "echo.", "yt-dlp", "if", "goto", ":listo", ":instalar", ":sinwinget", ":sincarpeta", ":fin", "choice", "winget", "pause"].includes(word), word);
   // Los "%" van siempre doblados (no hay variables que cmd pueda expandir).
   assert.equal(/(^|[^%])%COMSPEC%/.test(bat.text), false);
 });

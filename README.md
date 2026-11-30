@@ -53,8 +53,11 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
 - **Una carpeta por lección:** cada lección en su carpeta, con su video, su texto y sus
   adjuntos: `<Curso>/01 - <Módulo>/01 - <Lección>/`. Si la desactivas, todo va junto y
   los adjuntos llevan delante el nombre de la lección.
-- **YouTube:** se prepara el comando de [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-  (gratuito) con el mismo formato, calidad y carpeta, listo para copiar y pegar.
+- **YouTube con doble clic:** los videos de YouTube se bajan con
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp) (gratuito). downskool deja en la carpeta del
+  curso el archivo `00 - Descargar videos de YouTube.bat`: haces doble clic y se descargan
+  solos, con el mismo formato y calidad y junto a las demás lecciones. También muestra los
+  comandos para copiar y pegar, como antes.
 - **Modo lección:** si un video no aparece en la lista, reprodúcelo unos segundos. La
   extensión detecta el stream en la red y lo muestra en *Video de esta lección*.
 
@@ -85,6 +88,27 @@ Documentos, Escritorio o Descargas (una subcarpeta sí). Con **Guardar en Descar
 vez** se usa `Descargas/<nombre de la carpeta>/`.
 
 ### YouTube con yt-dlp
+
+**Con doble clic.** Al terminar la cola, si el curso tiene videos de YouTube (o alguno de
+Vimeo o Loom que el navegador no pudo bajar), downskool crea
+`00 - Descargar videos de YouTube.bat`:
+
+- Con una carpeta elegida, lo guarda él mismo en la carpeta de cada curso.
+- En Descargas, lo guardas con el botón **Guardar «00 - Descargar videos de
+  YouTube.bat»** de la página de descargas (el navegador pide confirmación para ese tipo
+  de archivo: elige **Conservar**).
+
+Haz doble clic en el archivo. Si Windows pregunta, elige **Ejecutar**. La primera vez se
+ofrece a instalar yt-dlp y FFmpeg; después, cierra la ventana y vuelve a hacer doble clic.
+Los videos quedan en la carpeta de su lección, y si repites la descarga del curso con
+**Saltar lo ya descargado**, downskool los reconoce y los enlaza en el índice.
+
+Es un archivo de comandos de texto que crea downskool; puedes abrirlo con el Bloc de notas
+para ver lo que hace. Los títulos y enlaces del curso van siempre entre comillas, y un
+enlace que no sea una dirección normal se deja fuera, para que nada de lo que escribió
+quien creó el curso pueda ejecutarse como un comando.
+
+**A mano.** Si prefieres no usar el archivo:
 
 1. Instala yt-dlp y FFmpeg una sola vez, en el Símbolo del sistema:
 
