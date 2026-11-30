@@ -25,9 +25,13 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
 - **Saltar lo ya descargado:** al repetir la descarga de un curso no se vuelven a bajar
   los videos, adjuntos e imágenes que ya están; solo lo nuevo. El texto de cada lección
   se actualiza en vez de duplicarse. En una carpeta elegida se mira la carpeta; en
-  Descargas, el historial de descargas del navegador. Al terminar, **Reintentar lo que
-  falló** vuelve a intentar solo las lecciones con error, canceladas o con algún adjunto
-  pendiente.
+  Descargas, el historial de descargas del navegador (solo cuenta el archivo que está
+  justo en el destino de ahora y sigue en disco; la primera vez puede tardar unos
+  segundos en comprobarlo). Si el video ya está pero no se puede abrir la lección para
+  revisar su texto y sus adjuntos, se avisa en vez de darla por buena. Al terminar,
+  **Reintentar lo que falló** vuelve a intentar solo las lecciones con error, canceladas,
+  sin revisar o con algún adjunto pendiente, sin volver a bajar lo que ya quedó guardado;
+  el índice conserva lo de las demás.
 - **Índice del curso:** al terminar (o al cancelar, con lo que se alcanzó a bajar) se crea
   `00 - Índice.md` en la carpeta del curso, con los módulos y lecciones en orden y enlaces
   al video y al texto de cada una. Si repites la descarga, el índice se reemplaza (en una

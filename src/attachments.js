@@ -115,6 +115,19 @@ function isSafeName(name) {
   return !!name && allowed(name) && allowed(ascii) && !odd(name) && !odd(ascii);
 }
 
+// ¿El nombre termina en una extensión de las permitidas? Si no (sin extensión, o
+// con un final como ".5" que es parte del título), el archivo guardado puede
+// llevar además la extensión que dio el servidor: "Guía v2.5" → "Guía v2.5.pdf".
+function hasKnownType(name) {
+  const ext = extensionOf(name);
+  return FILE_EXT.has(ext) || IMAGE_EXT.has(ext);
+}
+
+// Archivos que pone el sistema en las carpetas (o que están ocultos): no son adjuntos.
+function isJunk(name) {
+  return /^\./.test(name) || /^(desktop\.ini|thumbs\.db|ehthumbs\.db)$/i.test(name) || /\.(crswap|crdownload|tmp|part)$/i.test(name);
+}
+
 // Nombre con el que se guarda una imagen del texto.
 function imageName(url, position) {
   const ext = urlExtension(url);
@@ -133,7 +146,8 @@ function uniqueName(name, used, { reserve = true } = {}) {
 }
 
 const DownskoolAttachments = {
-  extensionOf, urlExtension, looksLikeFile, isPage, asciiName, cleanFileName, attachmentName, isSafeName, imageName, uniqueName,
+  extensionOf, urlExtension, looksLikeFile, isPage, asciiName, cleanFileName, attachmentName, isSafeName, hasKnownType, isJunk,
+  imageName, uniqueName,
 };
 if (typeof module !== "undefined") module.exports = DownskoolAttachments;
 else self.DownskoolAttachments = DownskoolAttachments;
