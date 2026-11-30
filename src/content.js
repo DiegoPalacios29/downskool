@@ -7,6 +7,8 @@
 //     metadata.videoId (o videoIds) indica un video nativo de Skool y
 //     metadata.videoLink / videoLinksData un video externo (YouTube, Loom...).
 //     metadata.desc es el texto de la lección y metadata.resources sus adjuntos.
+//   - allCourses: en la portada del Classroom, la lista de cursos de la comunidad.
+//     Cada uno se abre en /<comunidad>/classroom/<name>.
 //   - video: el video nativo de la lección abierta (?md=<id>), con
 //     { id, playbackId, playbackToken, status }. El stream es
 //     https://stream.video.skool.com/<playbackId>.m3u8?token=<playbackToken>
@@ -85,7 +87,7 @@
 
   // ---------- lista de lecciones del curso ----------
 
-  function listLessons(data) {
+  function listLessons(data, fallbackTitle = document.title) {
     const props = propsOf(data);
     const tree = props.course;
     const lessons = [];
@@ -117,9 +119,62 @@
 
     // Las lecciones sin video (source null) también se listan: pueden traer texto.
     return {
-      course: course || document.title.replace(/\s*[|·-]\s*Skool\s*$/i, ""),
+      course: course || String(fallbackTitle || "").replace(/\s*[|·-]\s*Skool\s*$/i, ""),
       lessons,
     };
+  }
+
+  // ---------- cursos de la comunidad ----------
+
+  // Cursos que se ven desde esta página: [{ id, title, locked, urls }]. `urls` son
+  // las direcciones candidatas del curso; openCourse se queda con la que funcione.
+  function listCourses(data) {
+    const props = propsOf(data);
+    const group = location.pathname.split("/").filter(Boolean)[0] || "";
+    const base = `${location.origin}/${group}/classroom/`;
+    const out = [];
+    const add = (unit) => {
+      const meta = (unit && unit.metadata) || {};
+      if (!unit || typeof unit.id !== "string" || !meta.title || out.some((c) => c.id === unit.id)) return;
+      const slugs = [unit.name, unit.id].filter((s, i, all) => typeof s === "string" && /^[\w-]+$/.test(s) && all.indexOf(s) === i);
+      out.push({ id: unit.id, title: meta.title, locked: meta.hasAccess === 0, urls: slugs.map((s) => base + s) });
+    };
+    if (Array.isArray(props.allCourses)) {
+      for (const entry of props.allCourses) add((entry && entry.course) || entry);
+    } else {
+      for (const obj of walk(props)) if (obj.unitType === "course") add(obj);
+    }
+    if (out.length || !group) return out;
+
+    // Último recurso: los enlaces a cursos que haya en la página.
+    for (const a of document.querySelectorAll(`a[href*="/${group}/classroom/"]`)) {
+      const url = new URL(a.href, location.href);
+      const slug = url.pathname.split("/").filter(Boolean)[2];
+      const title = (a.textContent || "").trim().split("\n")[0].trim().slice(0, 120);
+      if (!slug || !title || out.some((c) => c.urls[0] === base + slug)) continue;
+      out.push({ id: null, title, locked: false, urls: [base + slug] });
+    }
+    return out;
+  }
+
+  // Abre un curso por su dirección y devuelve sus lecciones (como list-lessons).
+  async function openCourse(urls, id, title) {
+    let error = "Skool no devolvió las lecciones de este curso";
+    for (const url of urls || []) {
+      try {
+        const data = await fetchNextData(url);
+        const tree = propsOf(data).course;
+        const root = tree && tree.course;
+        if (!root) continue;
+        // Tiene que ser el curso pedido: mismo id o, si no coincide, mismo título.
+        const same = (x, y) => !!x && String(x).trim().toLowerCase() === String(y || "").trim().toLowerCase();
+        if (id && root.id !== id && !same(title, root.metadata && root.metadata.title)) continue;
+        return { ...listLessons(data, title), url };
+      } catch (err) {
+        error = err.message || String(err);
+      }
+    }
+    return { course: "", lessons: [], error };
   }
 
   // ---------- video de una lección ----------
@@ -160,7 +215,7 @@
   }
 
   // Texto y recursos de la lección, sin procesar (los convierte lessontext.js).
-  function textFrom(data, lessonId) {
+  function textFrom(data, lessonId, base) {
     let meta = null;
     for (const obj of walk(propsOf(data))) {
       if (obj.id !== lessonId || !obj.metadata) continue;
@@ -174,12 +229,13 @@
     return {
       desc: meta.desc || meta.description || "",
       resources: meta.resources || null,
-      url: lessonUrl(lessonId),
+      url: lessonUrl(lessonId, base),
     };
   }
 
-  function lessonUrl(lessonId) {
-    const url = new URL(location.href);
+  // `base` es la dirección del curso (por defecto, la página abierta).
+  function lessonUrl(lessonId, base) {
+    const url = new URL(base || location.href);
     url.searchParams.set("md", lessonId);
     return url.href;
   }
@@ -188,13 +244,31 @@
     if (msg.type === "list-lessons") {
       fetchNextData(location.href)
         .catch(() => parseNextData(document))
-        .then((data) => sendResponse(listLessons(data)))
-        .catch((err) => sendResponse({ course: "", lessons: [], error: String(err) }));
+        .then((data) => {
+          const course = listLessons(data);
+          let courses = [];
+          try {
+            courses = listCourses(data);
+          } catch (err) {
+            console.warn("downskool: no se pudo leer la lista de cursos", err);
+          }
+          sendResponse({ ...course, courses });
+        })
+        .catch((err) => sendResponse({ course: "", lessons: [], courses: [], error: String(err) }));
+      return true;
+    }
+    if (msg.type === "open-course") {
+      openCourse(msg.urls, msg.id, msg.title)
+        .then(sendResponse)
+        .catch((err) => sendResponse({ course: "", lessons: [], error: err.message || String(err) }));
       return true;
     }
     if (msg.type === "resolve-lesson") {
-      fetchNextData(lessonUrl(msg.lessonId))
-        .then((data) => sendResponse({ ok: true, ...mediaFrom(data, msg.lessonId), text: textFrom(data, msg.lessonId) }))
+      // msg.courseUrl: curso de la lección cuando no es el de la página abierta.
+      fetchNextData(lessonUrl(msg.lessonId, msg.courseUrl))
+        .then((data) => sendResponse({
+          ok: true, ...mediaFrom(data, msg.lessonId), text: textFrom(data, msg.lessonId, msg.courseUrl),
+        }))
         .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
       return true;
     }

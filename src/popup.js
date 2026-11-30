@@ -13,7 +13,7 @@ function cleanTitle(t) {
 
 // ---------- opciones (se recuerdan entre usos) ----------
 
-const prefs = { format: "mp4", quality: "best", dest: "", text: true };
+const prefs = { format: "mp4", quality: "best", dest: "", text: true, parallel: 2 };
 
 async function loadPrefs() {
   try {
@@ -22,6 +22,7 @@ async function loadPrefs() {
   } catch { /* valores por defecto */ }
   $("format").value = prefs.format;
   $("quality").value = prefs.quality;
+  $("parallel").value = String(Math.min(3, Math.max(1, Number(prefs.parallel) || 2)));
   $("dest").value = prefs.dest || "";
   $("text").checked = prefs.text !== false;
   syncQuality();
@@ -35,7 +36,7 @@ function syncQuality() {
   $("quality").disabled = AUDIO_ONLY.has($("format").value);
 }
 
-for (const id of ["format", "quality"]) {
+for (const id of ["format", "quality", "parallel"]) {
   $(id).addEventListener("change", () => {
     prefs[id] = $(id).value;
     syncQuality();
@@ -66,16 +67,13 @@ $("text").addEventListener("change", () => {
 
 // ---------- trabajos de descarga ----------
 
-// Por qué una lección no se puede descargar (o null si sí se puede).
-function blockedReason(lesson) {
-  if (lesson.locked) return "Bloqueada: no tienes acceso a esta lección";
-  return null;
-}
-
 // Crea un trabajo de descarga y abre la página que lo procesa.
-async function startJob(tabId, course, items) {
+async function startJob(tabId, course, items, extra = {}) {
   const jobId = `job:${Date.now()}`;
-  const job = { tabId, course, items, format: prefs.format, quality: prefs.quality, dest: prefs.dest, text: prefs.text };
+  const job = {
+    tabId, course, items, format: prefs.format, quality: prefs.quality, dest: prefs.dest, text: prefs.text,
+    parallel: prefs.parallel, ...extra,
+  };
   await chrome.storage.session.set({ [jobId]: job });
   chrome.tabs.create({ url: chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(jobId)}`) });
   window.close();
@@ -87,8 +85,7 @@ function renderCourse(tab, data) {
   $("course").hidden = false;
   $("course-title").textContent = course || "Curso";
 
-  // Si Skool marca videos en alguna lección, las que no lo tienen son de solo texto.
-  const anyVideo = lessons.some((l) => l.source);
+  DownskoolLessons.prepareLessons(lessons);
   const NO_VIDEO = "No tiene video: marca «Guardar también el texto» para bajar su texto";
   const boxes = [];
   const textBoxes = [];
@@ -96,20 +93,12 @@ function renderCourse(tab, data) {
   let lastSection = null;
   let locked = 0;
   let youtube = 0;
-  let sectionNumber = 0;
-  let numberInSection = 0;
   lessons.forEach((lesson, i) => {
     if (lesson.section !== lastSection) {
       if (lesson.section) ul.append(el("li", { className: "section", textContent: lesson.section }));
       lastSection = lesson.section;
-      sectionNumber++;
-      numberInSection = 0;
     }
-    // Posición dentro del módulo, para nombrar los archivos en orden.
-    lesson.sectionNumber = sectionNumber;
-    lesson.numberInSection = ++numberInSection;
-    const reason = blockedReason(lesson);
-    lesson.textOnly = anyVideo && !lesson.source;
+    const reason = DownskoolLessons.blockedReason(lesson);
     const box = el("input", { type: "checkbox", checked: !reason, disabled: !!reason });
     box.dataset.index = i;
     if (reason) locked++;
@@ -163,18 +152,52 @@ function renderCourse(tab, data) {
   $("download").addEventListener("click", () => {
     const items = boxes
       .filter((b) => b.checked && !b.disabled)
-      .map((b) => {
-        const i = Number(b.dataset.index);
-        const l = lessons[i];
-        return {
-          kind: "lesson", lessonId: l.id, title: l.title, number: i + 1,
-          section: l.section, sectionNumber: l.sectionNumber, numberInSection: l.numberInSection,
-          source: l.source, videoLink: l.videoLink, textOnly: l.textOnly,
-        };
-      });
+      .map((b) => DownskoolLessons.toItem(lessons[Number(b.dataset.index)], Number(b.dataset.index)));
     startJob(tab.id, course, items);
   });
   syncTextOnly();
+  return true;
+}
+
+// Lista de cursos de la comunidad, para bajar varios (o todos) de una vez.
+// `expanded`: no hay un curso abierto, así que esta es la sección principal.
+function renderCourses(tab, courses, expanded) {
+  if (!courses || courses.length < (expanded ? 1 : 2)) return false;
+  $("courses").hidden = false;
+  $("courses").open = expanded;
+
+  const boxes = [];
+  for (const [i, course] of courses.entries()) {
+    const box = el("input", { type: "checkbox", checked: !course.locked, disabled: !!course.locked });
+    box.dataset.index = i;
+    if (!course.locked) boxes.push(box);
+    const label = el("label", { title: course.locked ? "Bloqueado: no tienes acceso a este curso" : "" },
+      box,
+      el("span", { className: "lesson-title", textContent: course.title }),
+      course.locked ? el("span", { className: "tag off", textContent: "🔒" }) : "");
+    $("courses-list").append(el("li", { className: course.locked ? "disabled" : "" }, label));
+  }
+
+  const update = () => {
+    const n = boxes.filter((b) => b.checked).length;
+    $("courses-count").textContent = `${n}/${boxes.length}`;
+    $("courses-all").checked = n > 0 && n === boxes.length;
+    $("courses-all").indeterminate = n > 0 && n < boxes.length;
+    $("courses-all").disabled = boxes.length === 0;
+    $("courses-download").disabled = n === 0;
+  };
+  boxes.forEach((b) => b.addEventListener("change", update));
+  $("courses-all").addEventListener("change", () => {
+    boxes.forEach((b) => (b.checked = $("courses-all").checked));
+    update();
+  });
+
+  // La página de descargas lee las lecciones de cada curso: el panel se puede cerrar.
+  $("courses-download").addEventListener("click", () => {
+    const chosen = boxes.filter((b) => b.checked).map((b) => courses[Number(b.dataset.index)]);
+    startJob(tab.id, "", [], { courses: chosen.map(({ id, title, urls }) => ({ id, title, urls })) });
+  });
+  update();
   return true;
 }
 
@@ -211,11 +234,12 @@ async function main() {
   ]);
 
   const shownCourse = renderCourse(tab, course);
+  const shownCourses = renderCourses(tab, course && course.courses, !shownCourse);
   const shownCurrent = renderCurrent(tab, captured.videos);
 
   if (course === null) {
     $("message").textContent = "Recarga la página de Skool (F5) para que downskool pueda leerla.";
-  } else if (!shownCourse && !shownCurrent) {
+  } else if (!shownCourse && !shownCourses && !shownCurrent) {
     $("message").textContent = "No se encontraron videos. Entra a la sección Classroom de un curso, o reproduce el video de la lección unos segundos.";
   } else {
     $("message").hidden = true;
