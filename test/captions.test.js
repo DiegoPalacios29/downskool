@@ -35,11 +35,12 @@ test("tiempos de los subtítulos", () => {
 });
 
 test("leer un archivo WebVTT", () => {
-  const { cues, offset } = parseVtt(VTT);
+  const { cues, offset, mapped } = parseVtt(VTT);
   assert.equal(offset, 0);
+  assert.equal(mapped, false);
   assert.deepEqual(cues, [
     { start: 1, end: 3.5, lines: ["Hola a todos."] },
-    { start: 3.5, end: 6, lines: ["Hoy vemos c&oacute;mo & por qu&eacute;", "montar el flujo."] },
+    { start: 3.5, end: 6, lines: ["Hoy vemos cómo & por qué", "montar el flujo."] },
     { start: 3723.25, end: 3725, lines: ["Y con esto terminamos."] },
   ]);
   // Saltos de línea de Windows, marca de orden de bytes y un subtítulo vacío.
@@ -71,11 +72,15 @@ test("juntar los trozos de una pista: en orden, sin repetidos y con su desfase",
 test("subtítulos en .vtt y .srt", () => {
   const { cues } = parseVtt(VTT);
   assert.equal(toVtt(cues.slice(0, 2)),
-    "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\nHola a todos.\n\n00:00:03.500 --> 00:00:06.000\nHoy vemos c&oacute;mo & por qu&eacute;\nmontar el flujo.\n");
+    "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\nHola a todos.\n\n00:00:03.500 --> 00:00:06.000\nHoy vemos cómo &amp; por qué\nmontar el flujo.\n");
   assert.equal(toSrt(cues.slice(1)),
-    "1\n00:00:03,500 --> 00:00:06,000\nHoy vemos c&oacute;mo & por qu&eacute;\nmontar el flujo.\n\n2\n01:02:03,250 --> 01:02:05,000\nY con esto terminamos.\n");
+    "1\n00:00:03,500 --> 00:00:06,000\nHoy vemos cómo & por qué\nmontar el flujo.\n\n2\n01:02:03,250 --> 01:02:05,000\nY con esto terminamos.\n");
   // Una flecha dentro del texto no se confunde con otro subtítulo.
-  assert.equal(toVtt([{ start: 0, end: 1, lines: ["a --> b"] }]).includes("a -> b"), true);
+  assert.equal(toVtt([{ start: 0, end: 1, lines: ["a --> b"] }]), "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\na -&gt; b\n");
+  // "&" y "<" se escriben como entidades, para que al leerlo no parezcan etiquetas.
+  const signs = [{ start: 0, end: 1, lines: ["si a < b y c > d & e"] }];
+  assert.equal(toVtt(signs).includes("si a &lt; b y c &gt; d &amp; e"), true);
+  assert.deepEqual(parseVtt(toVtt(signs)).cues, signs);
   // Lo que se escribe se puede volver a leer igual.
   assert.deepEqual(parseVtt(toVtt(cues)).cues, cues);
 });
@@ -165,4 +170,45 @@ test("el índice enlaza la transcripción con su nombre", () => {
     { title: "Intro", number: 1, state: "saved", files: ["01 - Intro.mp4", "01 - Intro.md", "01 - Intro - transcripción.md"], attachments: [] },
   ]);
   assert.match(index, /1\. Intro — \[video\]\(01%20-%20Intro\.mp4\) · \[texto\]\(01%20-%20Intro\.md\) · \[transcripción\]\(01%20-%20Intro%20-%20transcripci[^)]*\.md\)/);
+});
+
+test("subtítulos mal separados, entidades y cabeceras en cualquier orden", () => {
+  // Una línea con solo espacios separa igual que una en blanco; y dos subtítulos sin
+  // línea en blanco entre ellos son dos, no uno con los tiempos dentro del texto.
+  assert.deepEqual(parseVtt("WEBVTT\n\n00:01.000 --> 00:02.000\nUno\n \t\n00:02.000 --> 00:03.000\nDos\n00:03.000 --> 00:04.000\nTres").cues, [
+    { start: 1, end: 2, lines: ["Uno"] }, { start: 2, end: 3, lines: ["Dos"] }, { start: 3, end: 4, lines: ["Tres"] },
+  ]);
+  // Justo tras la cabecera, sin línea en blanco.
+  assert.deepEqual(parseVtt("WEBVTT\n00:01.000 --> 00:02.000\nUno").cues, [{ start: 1, end: 2, lines: ["Uno"] }]);
+  // Entidades: con nombre, numéricas y hexadecimales; una vez, y sin fallar con números imposibles.
+  const line = (text) => parseVtt(`WEBVTT\n\n00:01.000 --> 00:02.000\n${text}`).cues[0].lines[0];
+  assert.equal(line("&iquest;C&oacute;mo? &#225;&#xE9; &apos;s&iacute;&apos;"), "¿Cómo? áé 'sí'");
+  assert.equal(line("&amp;#65; &amp;lt;b&amp;gt;"), "&#65; &lt;b&gt;");
+  assert.equal(line("x &#99999999; &#0; &#xD800; &raro; y"), "x &#99999999; &#0; &#xD800; &raro; y");
+  // LOCAL antes o después de MPEGTS da lo mismo.
+  assert.equal(parseVtt("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:06.000,MPEGTS:1440000\n\n").offset, 10);
+  assert.equal(parseVtt("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:1440000,LOCAL:00:00:06.000\n\n").offset, 10);
+  assert.equal(parseVtt("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:1440000,LOCAL:00:00:06.000\n\n").mapped, true);
+});
+
+test("un trozo sin subtítulos también marca el inicio", () => {
+  const part = (mpegts, body = "") => parseVtt(`WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:${mpegts},LOCAL:00:00:00.000\n\n${body}`);
+  // Silencio al empezar: el primer trozo no trae subtítulos, pero cuenta.
+  const merged = mergeSegments([part(900000), part(1440000, "00:00:01.000 --> 00:00:02.000\nA"), part(1980000, "00:00:01.000 --> 00:00:02.000\nB")]);
+  assert.deepEqual(merged.map((cue) => [cue.start, cue.lines[0]]), [[7, "A"], [13, "B"]]);
+  // Un trozo sin cabecera de tiempos no mueve a los demás.
+  const mixed = mergeSegments([parseVtt("WEBVTT\n\n"), part(900000, "00:00:05.000 --> 00:00:06.000\nA")]);
+  assert.deepEqual(mixed.map((cue) => cue.start), [5]);
+});
+
+test("texto corrido con subtítulos que repiten varias líneas o van creciendo", () => {
+  const cue = (start, ...lines) => ({ start, end: start + 1, lines });
+  // Tres líneas en pantalla, entra una y sale otra.
+  assert.equal(toTxt([cue(0, "A", "B", "C"), cue(1, "B", "C", "D"), cue(2, "C", "D", "E.")]), "A B C D E.\n");
+  // La misma línea, palabra a palabra.
+  assert.equal(toTxt([cue(0, "Hola"), cue(1, "Hola a"), cue(2, "Hola a todos."), cue(3, "Y adiós.")]), "Hola a todos. Y adiós.\n");
+  // Alguien repite lo mismo en dos subtítulos seguidos: se conserva.
+  assert.equal(toTxt([cue(0, "No."), cue(1, "No."), cue(2, "Bueno, sí.")]), "No. No. Bueno, sí.\n");
+  // 100 horas o más: el tiempo no se corta.
+  assert.match(toMarkdown([cue(360000 + 61, "Fin.")], { title: "T" }), /\*\*\[100:01:01\]\*\* Fin\./);
 });

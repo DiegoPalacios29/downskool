@@ -31,7 +31,8 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   diminuto para saber dónde está tu carpeta de Descargas. Si no se puede abrir una
   lección para revisar su texto y sus adjuntos, se avisa en vez de darla por buena.
   Al terminar, **Reintentar lo que falló** vuelve a intentar solo las lecciones con
-  error, canceladas, sin revisar o con algún adjunto pendiente. De cada una no se vuelve
+  error, canceladas, sin revisar o con algún adjunto o transcripción pendiente. De cada
+  una no se vuelve
   a bajar lo que el intento anterior ya guardó, el índice conserva lo de las demás y, si
   cerraste la pestaña de Skool, basta con tener otra abierta.
 - **Índice del curso:** al terminar (o al cancelar, con lo que se alcanzó a bajar) se crea

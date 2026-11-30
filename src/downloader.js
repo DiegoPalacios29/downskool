@@ -1081,7 +1081,9 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
   // El video y el texto de la lección no son adjuntos, aunque se llamen igual.
   const ownName = base.slice(cut);
   const own = ["mp4", "m4a", "mp3", "wav", "ts", "md", "srt", "vtt"].map((ext) => `${ownName}.${ext}`.toLowerCase())
-    .concat(["txt", "md"].map((ext) => `${ownName} - transcripción.${ext}`.toLowerCase()));
+    // (La transcripción solo ocupa su nombre si se pidió: sin ella, un adjunto que se
+    // llame así es un adjunto más.)
+    .concat(job.transcript ? ["txt", "md"].map((ext) => `${ownName} - transcripción.${ext}`.toLowerCase()) : []);
   // Al reintentar: lo que el intento anterior ya guardó, reconocido por su recurso
   // (no por su nombre, que puede parecerse al de otro) y con la ruta real donde quedó.
   const left = [...prior];
@@ -1523,7 +1525,8 @@ async function existingAttachments(base) {
     // El video y el texto de la lección, también con el nombre simplificado que se
     // usa cuando el sistema no admite el original.
     const owners = [...new Set([own, ...asciiFallbacks(base).map((path) => path.split("/").pop())])];
-    const mine = (name) => owners.some((owner) => name.startsWith(`${owner}.`) || name.startsWith(`${owner} (`) || name.startsWith(`${owner} - transcripción`));
+    const mine = (name) => owners.some((owner) => name.startsWith(`${owner}.`) || name.startsWith(`${owner} (`) ||
+      name.startsWith(`${owner} - transcripción`) || name.startsWith(`${owner} - transcripcion`));
     for await (const [name, handle] of dir.entries()) {
       if (handle.kind !== "file" || mine(name) || /^imagen \d+( \(\d+\))?\./.test(name)) continue;
       // Ni archivos del sistema (.DS_Store, desktop.ini) ni nada que downskool no guardaría.
@@ -1802,7 +1805,10 @@ async function main() {
     // reales). No se vuelve a bajar, aunque no se esté saltando lo ya descargado.
     const prior = item.prior || { files: [], saved: [] };
     // (El .md de la transcripción no es el texto de la lección.)
-    const priorText = prior.files.find((file) => /\.md$/i.test(file) && !/ - transcripción\.md$/i.test(file));
+    const priorText = prior.files.find((file) => /\.md$/i.test(file) && !/ - transcripci[oó]n( \(\d+\))?\.md$/i.test(file));
+    // La transcripción depende de abrir la lección solo si el video es el propio de
+    // Skool: la de un video suelto sale de su lista, y uno de YouTube no la trae.
+    const transcriptNeedsLesson = !!job.transcript && item.kind !== "url" && !(item.source === "YouTube" && isYouTube(item.videoLink));
     const notes = []; // lo guardado además del video; se añade al estado de la fila
     const extra = () => (notes.length ? ` · ${notes.join(" · ")}` : "");
     try {
@@ -1828,7 +1834,7 @@ async function main() {
       show("buscando video…", "muted");
       let lesson = null, lessonError = null;
       // Si ya está y no hay que guardar nada más de la lección, ni siquiera se abre.
-      if (item.lessonId && (!have || job.text || job.attachments || job.transcript)) {
+      if (item.lessonId && (!have || job.text || job.attachments || transcriptNeedsLesson)) {
         try {
           lesson = await fetchLesson(job, item);
         } catch (err) {
@@ -1838,8 +1844,8 @@ async function main() {
       await checkpoint();
       if (lesson) result.text = lesson.text || null;
       // No se pudo abrir la lección y había que guardar su texto o sus adjuntos.
-      const unread = !!lessonError && !!(job.text || job.attachments || job.transcript);
-      const pending = [job.text && "el texto", job.attachments && "los adjuntos", job.transcript && "la transcripción"].filter(Boolean).join(" ni ");
+      const unread = !!lessonError && !!(job.text || job.attachments || transcriptNeedsLesson);
+      const pending = [job.text && "el texto", job.attachments && "los adjuntos", transcriptNeedsLesson && "la transcripción"].filter(Boolean).join(" ni ");
       if (have && unread) {
         // El video está, pero lo demás quedó sin revisar: no es un "ya estaba" limpio.
         result.files.unshift(have);
@@ -1861,11 +1867,30 @@ async function main() {
       const transcribe = async (hls) => {
         if (!job.transcript) return;
         const target = DownskoolCaptions.transcriptPath(base, job.transcriptFormat);
-        const ending = target.slice(base.length).toLowerCase();
+        // Nombres con los que pudo quedar: el normal o el simplificado (si el sistema
+        // no admite el original), y con " (1)" si ya había un archivo con ese nombre.
+        const names = [target, ...asciiFallbacks(target)];
+        const numbered = (path, n) => `${path.slice(0, path.lastIndexOf("."))} (${n})${path.slice(path.lastIndexOf("."))}`;
+        const looksLike = (file) => names.some((path) => {
+          const dot = path.lastIndexOf(".");
+          return new RegExp(`^${escapeRegex(path.slice(0, dot))}( \\(\\d+\\))?${escapeRegex(path.slice(dot))}$`, "i").test(file);
+        });
+        // Un adjunto de la lección puede llamarse igual: ese no es la transcripción.
+        const attached = new Set([...result.attachments, ...result.saved.map((entry) => entry.path)].map((path) => path.toLowerCase()));
+        const found = async (path) => {
+          const file = await existingFile(path);
+          return file && !attached.has(file.toLowerCase()) ? file : null;
+        };
         try {
           // La que guardó el intento anterior (al reintentar) o la que ya estuviera.
-          const before = prior.files.find((file) => file.toLowerCase().endsWith(ending));
-          const had = (before && (await existingFile(before))) || (skip ? await existingFile(target) : null);
+          let had = null;
+          for (const before of prior.files.filter((file) => looksLike(file))) had = had || (await found(before));
+          if (!had && skip) {
+            for (const path of names) {
+              had = (await found(path)) || (await found(numbered(path, 1))) || (await found(numbered(path, 2)));
+              if (had) break;
+            }
+          }
           if (had) {
             result.files.push(had);
             notes.push("transcripción que ya estaba");
@@ -1937,7 +1962,7 @@ async function main() {
         if (/\.ts$/i.test(have)) result.files.unshift(...prior.files.filter((file) => /\.ts$/i.test(file) && file !== have));
         result.files.unshift(have);
         result.state = "saved";
-        show(`✓ ya estaba descargada${extra()}`, "ok");
+        show(`✓ ya estaba descargada${extra()}`, result.transcriptFailed ? "err" : "ok");
         if (fresh) stats.ok++;
         else stats.kept++;
         return;
@@ -1982,7 +2007,7 @@ async function main() {
         result.unread = true;
         stats.unread++;
       }
-      show(`✓ ${note || "listo"}${extra()}`, unread ? "err" : "ok");
+      show(`✓ ${note || "listo"}${extra()}`, unread || result.transcriptFailed ? "err" : "ok");
       stats.ok++;
     } catch (err) {
       if (err.cancelled || cancelled()) {

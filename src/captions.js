@@ -34,52 +34,82 @@ function parseTime(text) {
   return Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number((m[4] || "0").padEnd(3, "0")) / 1000;
 }
 
-const ENTITIES = { amp: "&", lt: "<", gt: ">", nbsp: " ", quot: '"', lrm: "", rlm: "" };
+const ENTITIES = {
+  amp: "&", lt: "<", gt: ">", nbsp: " ", quot: '"', apos: "'", lrm: "", rlm: "",
+  aacute: "á", eacute: "é", iacute: "í", oacute: "ó", uacute: "ú", ntilde: "ñ", uuml: "ü",
+  Aacute: "Á", Eacute: "É", Iacute: "Í", Oacute: "Ó", Uacute: "Ú", Ntilde: "Ñ", Uuml: "Ü",
+  iquest: "¿", iexcl: "¡", hellip: "…", mdash: "—", ndash: "–", laquo: "«", raquo: "»",
+};
+
+// "&amp;", "&#225;", "&#xE1;"... → su carácter. En una sola pasada (lo ya convertido
+// no se vuelve a mirar) y sin fallar con números que no son un carácter.
+function decodeEntities(text) {
+  return String(text).replace(/&(#x[0-9a-f]+|#\d+|[A-Za-z]+);/gi, (whole, ref) => {
+    if (ref[0] !== "#") return Object.prototype.hasOwnProperty.call(ENTITIES, ref) ? ENTITIES[ref] : whole;
+    const code = /^#x/i.test(ref) ? parseInt(ref.slice(2), 16) : Number(ref.slice(1));
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : whole;
+  });
+}
 
 // Texto de un subtítulo sin etiquetas (<c>, <v Nombre>, <i>, marcas de tiempo...).
 function plainLine(line) {
-  return String(line)
-    .replace(/<[^>]*>/g, "")
-    .replace(/&(amp|lt|gt|nbsp|quot|lrm|rlm);/g, (_, name) => ENTITIES[name])
-    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
-    .replace(/\s+/g, " ")
-    .trim();
+  return decodeEntities(String(line).replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim();
 }
 
 /**
  * Lee un archivo WebVTT.
  * @param {string} text
- * @returns {{ cues: { start: number, end: number, lines: string[] }[], offset: number }}
+ * @returns {{ cues: { start: number, end: number, lines: string[] }[], offset: number, mapped: boolean }}
  *   offset: segundos que hay que sumar a los tiempos (cabecera X-TIMESTAMP-MAP de los
- *   trozos de una lista HLS); 0 si no la trae.
+ *   trozos de una lista HLS); 0 si no la trae. mapped: si trae esa cabecera.
  */
 function parseVtt(text) {
-  const blocks = String(text || "").replace(/^﻿/, "").replace(/\r\n?/g, "\n").split(/\n{2,}/);
+  // Una línea con solo espacios cuenta como línea en blanco.
+  const blocks = String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").replace(/^[ \t]+$/gm, "").split(/\n{2,}/);
   let offset = 0;
+  let mapped = false; // ¿trae la cabecera X-TIMESTAMP-MAP?
   const cues = [];
+  // Línea de tiempos de un subtítulo: "00:01.000 --> 00:02.000 [ajustes]".
+  const timing = (line) => {
+    const m = String(line).match(/^\s*([\d:.,]+)\s+-->\s+([\d:.,]+)/);
+    if (!m) return null;
+    const start = parseTime(m[1]);
+    const end = parseTime(m[2]);
+    return start === null || end === null ? null : { start, end };
+  };
   for (const [i, block] of blocks.entries()) {
     const lines = block.split("\n");
     if (i === 0 && /^WEBVTT/.test(lines[0] || "")) {
       const map = lines.join(" ").match(/X-TIMESTAMP-MAP=(\S+)/);
       if (map) {
-        const local = parseTime((map[1].match(/LOCAL:([\d:.,]+)/) || [])[1] || "00:00:00.000") || 0;
+        // LOCAL y MPEGTS pueden venir en cualquier orden, separados por una coma.
+        const local = parseTime((map[1].match(/LOCAL:([\d:.]+)/) || [])[1] || "00:00:00.000") || 0;
         const mpegts = Number((map[1].match(/MPEGTS:(\d+)/) || [])[1] || 0);
         offset = mpegts / 90000 - local;
+        mapped = true;
       }
-      // La cabecera puede ir seguida de un subtítulo sin línea en blanco: se mira igual.
-      if (!lines.some((line) => line.includes("-->"))) continue;
     }
     if (/^(NOTE|STYLE|REGION)\b/.test(lines[0] || "")) continue;
-    const at = lines.findIndex((line) => line.includes("-->"));
-    if (at < 0) continue;
-    const [from, to] = lines[at].split("-->");
-    const start = parseTime(from);
-    const end = parseTime(String(to).trim().split(/\s+/)[0]); // tras el tiempo pueden venir ajustes de posición
-    if (start === null || end === null) continue;
-    const content = lines.slice(at + 1).map(plainLine).filter(Boolean);
-    if (content.length) cues.push({ start, end, lines: content });
+    // Puede haber más de un subtítulo en el bloque (sin línea en blanco entre ellos, o
+    // justo tras la cabecera): cada línea de tiempos empieza uno.
+    let current = null;
+    const close = () => {
+      if (current && current.lines.length) cues.push(current);
+      current = null;
+    };
+    for (const line of lines) {
+      const times = timing(line);
+      if (times) {
+        close();
+        current = { ...times, lines: [] };
+      } else if (current) {
+        const content = plainLine(line);
+        if (content) current.lines.push(content);
+      }
+    }
+    close();
   }
-  return { cues, offset };
+  return { cues, offset, mapped };
 }
 
 /**
@@ -89,15 +119,19 @@ function parseVtt(text) {
  * @returns {{ start: number, end: number, lines: string[] }[]}
  */
 function mergeSegments(parts) {
-  const list = (parts || []).filter((part) => part && part.cues.length);
+  const all = (parts || []).filter(Boolean);
+  const list = all.filter((part) => part.cues.length);
   if (!list.length) return [];
   // Lo habitual es que todos los trozos lleven el mismo desfase (los tiempos ya son
-  // del video entero): entonces no se mueve nada.
-  const base = Math.min(...list.map((part) => part.offset || 0));
+  // del video entero): entonces no se mueve nada. El primer trozo marca el inicio
+  // aunque no traiga subtítulos (un silencio al empezar).
+  // Solo cuentan los trozos que dicen su desfase; los demás se dejan como vienen.
+  const maps = all.filter((part) => part.mapped).map((part) => part.offset || 0);
+  const base = maps.length ? Math.min(...maps) : 0;
   const seen = new Set();
   const cues = [];
   for (const part of list) {
-    const shift = (part.offset || 0) - base;
+    const shift = part.mapped ? (part.offset || 0) - base : 0;
     for (const cue of part.cues) {
       const start = Math.max(0, cue.start + shift);
       const end = Math.max(start, cue.end + shift);
@@ -120,7 +154,8 @@ function stamp(seconds, separator = ".") {
 
 function toVtt(cues) {
   // "-->" dentro del texto se leería como otro subtítulo.
-  const body = cues.map((cue) => `${stamp(cue.start)} --> ${stamp(cue.end)}\n${cue.lines.join("\n").replace(/-->/g, "->")}`);
+  const escape = (line) => line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/--&gt;/g, "-&gt;");
+  const body = cues.map((cue) => `${stamp(cue.start)} --> ${stamp(cue.end)}\n${cue.lines.map(escape).join("\n")}`);
   return `WEBVTT\n\n${body.join("\n\n")}\n`;
 }
 
@@ -130,28 +165,44 @@ function toSrt(cues) {
 
 /**
  * Los subtítulos como párrafos de texto corrido. Los subtítulos automáticos repiten
- * líneas (cada uno muestra la anterior y una nueva): la línea repetida se quita.
+ * texto: cada uno muestra las líneas anteriores y una nueva, o va completando la
+ * misma línea palabra a palabra. Lo repetido se quita. (Dos subtítulos seguidos de
+ * una sola línea idéntica sí se conservan: alguien dijo lo mismo dos veces.)
  * Se empieza un párrafo nuevo tras una pausa, o al acabar una frase si ya es largo.
  * @returns {{ start: number, text: string }[]}
  */
 function paragraphs(cues) {
   const out = [];
   let current = null;
-  let lastLine = "";
+  let previous = [];  // líneas del subtítulo anterior
+  let lastLine = "";  // última línea añadida al párrafo en curso ("" si no hay)
   let lastEnd = 0;
   const close = () => {
     if (current && current.text) out.push(current);
     current = null;
+    lastLine = "";
   };
   for (const cue of cues) {
-    for (const line of cue.lines) {
-      if (line === lastLine) continue;
-      lastLine = line;
+    // Cuántas líneas del principio repiten las del final del subtítulo anterior.
+    let repeated = 0;
+    for (let k = Math.min(previous.length, cue.lines.length); k > 0 && !repeated; k--) {
+      const single = k === 1 && previous.length === 1 && cue.lines.length === 1;
+      if (!single && previous.slice(-k).every((line, i) => line === cue.lines[i])) repeated = k;
+    }
+    for (const line of cue.lines.slice(repeated)) {
+      // La misma línea, con más palabras: sustituye a la anterior.
+      if (current && lastLine && line.length > lastLine.length && line.startsWith(lastLine) && current.text.endsWith(lastLine)) {
+        current.text = current.text.slice(0, current.text.length - lastLine.length) + line;
+        lastLine = line;
+        continue;
+      }
       const ended = current && /[.!?…»"”)]$/.test(current.text);
       if (current && ((ended && (cue.start - lastEnd >= 2 || current.text.length >= 600)) || current.text.length >= 1500)) close();
       if (!current) current = { start: cue.start, text: line };
       else current.text += ` ${line}`;
+      lastLine = line;
     }
+    previous = cue.lines;
     lastEnd = cue.end;
   }
   close();
@@ -174,7 +225,7 @@ function toMarkdown(cues, { title = "", language = "" } = {}) {
   const list = paragraphs(cues);
   if (!list.length) return "";
   const head = `# ${escapeMarkdown(title || "Transcripción")}\n\nTranscripción de los subtítulos del video${language ? ` (${escapeMarkdown(language)})` : ""}.\n\n`;
-  return `${head}${list.map((p) => `**[${stamp(p.start).slice(0, 8)}]** ${escapeMarkdown(p.text)}`).join("\n\n")}\n`;
+  return `${head}${list.map((p) => `**[${stamp(p.start).replace(/\.\d+$/, "")}]** ${escapeMarkdown(p.text)}`).join("\n\n")}\n`;
 }
 
 // La transcripción en el formato pedido ("" si no hay nada que escribir).

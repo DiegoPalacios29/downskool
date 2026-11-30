@@ -14,7 +14,9 @@ const twoDigits = (n) => String(n).padStart(2, "0");
 
 const KIND = { mp4: "video", m4a: "audio", mp3: "audio", wav: "audio", md: "texto", ts: "video sin convertir", srt: "subtítulos", vtt: "subtítulos" };
 // La transcripción en texto lleva este final en su nombre (ver transcriptPath en captions.js).
-const TRANSCRIPT = / - transcripción\.(txt|md)$/i;
+// Puede llevar " (1)" (si ya había un archivo con ese nombre) o ir sin tilde (si el
+// sistema no admitió el nombre).
+const TRANSCRIPT = / - transcripci[oó]n( \(\d+\))?\.(txt|md)$/i;
 const MEDIA = /\.(mp4|m4a|mp3|wav|ts)$/i;
 
 // Las lecciones que no están dentro de ningún módulo, en un curso que sí tiene.
