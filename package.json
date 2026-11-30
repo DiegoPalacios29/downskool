@@ -1,6 +1,6 @@
 {
   "name": "downskool",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "description": "Extensión de Chrome para descargar los videos de tus cursos de Skool en MP4, MP3, M4A o WAV.",
   "scripts": {
