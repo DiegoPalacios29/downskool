@@ -1024,10 +1024,16 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
   // El video y el texto de la lección no son adjuntos, aunque se llamen igual.
   const ownName = base.slice(cut);
   const own = ["mp4", "m4a", "mp3", "wav", "ts", "md"].map((ext) => `${ownName}.${ext}`.toLowerCase());
+  // Al reintentar: lo que el intento anterior ya guardó, reconocido por su recurso
+  // (no por su nombre, que puede parecerse al de otro) y con la ruta real donde quedó.
+  const left = [...prior];
   // ¿Ya está ese adjunto? Si el nombre no acaba en un tipo conocido, vale el
   // archivo que lleve además la extensión que dio el servidor.
   const lookup = async (relative, inDownloads) => {
-    const options = { taken: new Set([...used, ...own].map((name) => name.normalize("NFC"))), ...(inDownloads ? { inDownloads: true } : {}) };
+    // No cuentan los nombres ya usados, los de la propia lección ni los archivos que el
+    // intento anterior guardó para otro recurso (aún por reconocer, en `left`).
+    const others = left.filter((entry) => !!entry.downloads === !!inDownloads).map((entry) => entry.path.split("/").pop().toLowerCase());
+    const options = { taken: new Set([...used, ...own, ...others].map((name) => name.normalize("NFC"))), ...(inDownloads ? { inDownloads: true } : {}) };
     const file = relative.split("/").pop();
     const known = DownskoolAttachments.hasKnownType(file);
     const hit = await existingFile(relative, { ...options, anyExtension: !known });
@@ -1035,23 +1041,23 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
     // Un título que parece llevar extensión ("Guía Claude.ai") se guardó con la del servidor detrás.
     if (known) return existingFile(relative, { ...options, anyExtension: true });
     // Otro adjunto con el mismo título ya ocupó ese nombre: este se guardó como "título (2).ext".
-    const lower = file.toLowerCase();
-    const sameTitle = [...used].some((name) => name === lower || (name.startsWith(`${lower}.`) && /^\.[a-z0-9]{1,12}$/.test(name.slice(lower.length))));
+    const lower = file.toLowerCase().normalize("NFC");
+    const sameTitle = [...used].map((name) => name.normalize("NFC"))
+      .some((name) => name === lower || (name.startsWith(`${lower}.`) && /^\.[a-z0-9]{1,12}$/.test(name.slice(lower.length))));
     for (let n = 2; sameTitle && n <= used.size + 1; n++) {
       const numbered = await existingFile(`${relative} (${n})`, { ...options, anyExtension: true });
       if (numbered) return numbered;
     }
     return null;
   };
-  // Al reintentar: lo que el intento anterior ya guardó, reconocido por su recurso
-  // (no por su nombre, que puede parecerse al de otro) y con la ruta real donde quedó.
-  const left = [...prior];
+  // Si varias anotaciones son del mismo recurso, vale la primera cuyo archivo siga ahí.
   const before = async (key) => {
-    const at = left.findIndex((entry) => entry.key === key);
-    if (at < 0) return null;
-    const [entry] = left.splice(at, 1);
-    const path = await existingFile(entry.path, entry.downloads ? { inDownloads: true } : {});
-    return path ? { path, downloads: !!entry.downloads } : null;
+    for (let at = left.findIndex((entry) => entry.key === key); at >= 0; at = left.findIndex((entry) => entry.key === key)) {
+      const [entry] = left.splice(at, 1);
+      const path = await existingFile(entry.path, entry.downloads ? { inDownloads: true } : {});
+      if (path) return { path, downloads: !!entry.downloads };
+    }
+    return null;
   };
   // Anota lo guardado (o lo que ya estaba) de cada recurso, por si hay que reintentar.
   const keep = (key, path, downloads) => result.saved.push({ key, path, downloads: !!downloads });
@@ -1713,7 +1719,9 @@ async function main() {
       if (unread && job.attachments) notes.push("no se pudieron revisar los adjuntos");
       result.reviewed = !unread;
       if (have) {
-        // El video ya estaba: no se vuelve a bajar.
+        // El video ya estaba: no se vuelve a bajar. (Sin convertir puede ser dos
+        // archivos, video y audio: el índice conserva los dos.)
+        if (/\.ts$/i.test(have)) result.files.unshift(...prior.files.filter((file) => /\.ts$/i.test(file) && file !== have));
         result.files.unshift(have);
         result.state = "saved";
         show(`✓ ya estaba descargada${extra()}`, "ok");
