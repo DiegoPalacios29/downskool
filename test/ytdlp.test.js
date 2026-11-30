@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
-const { ytdlpCommand, ytdlpFormatArgs, downloadsDirFrom, batchUrl, ytdlpBatch, YTDLP_BAT_NAME } = require("../src/ytdlp.js");
+const { ytdlpCommand, ytdlpFormatArgs, downloadsDirFrom, batQuoted, plainDollar, batchUrl, ytdlpBatch, YTDLP_BAT_NAME } = require("../src/ytdlp.js");
+const { isSafeName } = require("../src/attachments.js");
 
 test("comando MP4 con calidad y nombre con tildes", () => {
   const cmd = ytdlpCommand({
@@ -71,8 +72,8 @@ test("archivo .bat de doble clic para una carpeta de curso", () => {
   const lines = bat.text.split("\r\n");
   assert.equal(bat.text.endsWith("\r\n"), true);
   assert.equal(bat.text.replace(/\r\n/g, "").includes("\n"), false); // solo saltos de línea de Windows
-  assert.deepEqual(lines.slice(0, 4), ["@echo off", "chcp 65001 >nul", "title downskool - videos con yt-dlp", 'cd /d "%~dp0"']);
-  assert.ok(lines.includes('yt-dlp --referer "https://www.skool.com/" -S "res:720,vcodec:h264,acodec:aac" --merge-output-format "mp4" ' +
+  assert.deepEqual(lines.slice(0, 5), ["@echo off", "setlocal DisableDelayedExpansion", "chcp 65001 >nul", "title downskool - videos con yt-dlp", 'pushd "%~dp0" || goto sincarpeta']);
+  assert.ok(lines.includes('yt-dlp --no-playlist -P "." --referer "https://www.skool.com/" -S "res:720,vcodec:h264,acodec:aac" --merge-output-format "mp4" ' +
     '-o "01 - Fundamentos/03 - Demo en YouTube.%%(ext)s" "https://www.youtube.com/watch?v=dQw4w9WgXcQ"'));
   // "%" del nombre: doblado para yt-dlp y otra vez para el .bat. Las comillas del título desaparecen.
   assert.ok(lines.includes('echo [2/2] "Clase 100%% & más"'));
@@ -81,20 +82,83 @@ test("archivo .bat de doble clic para una carpeta de curso", () => {
   assert.equal(ytdlpBatch({ videos: [{ title: "x", url: "nada", output: "x" }] }), null);
   assert.equal(ytdlpBatch({ videos: [] }), null);
   assert.match(YTDLP_BAT_NAME, /\.bat$/);
+  // Los avisos van antes de la lista de videos y toda salida pasa por una pausa.
+  const at = (label) => lines.indexOf(label);
+  assert.ok(at(":instalar") < at(":descargar") && at(":sincarpeta") < at(":descargar") && at(":salir") < at(":descargar"));
+  assert.deepEqual(lines.slice(at(":salir"), at(":salir") + 4), [":salir", "echo(", "pause", "exit /b"]);
+  assert.deepEqual(lines.slice(-4), [":fin", "echo(", "pause", ""]);
+  // Con la carpeta del curso indicada (el .bat se guarda en otro sitio), entra en ella.
+  const elsewhere = ytdlpBatch({ dir: "C:\\Users\\dipal\\Documents\\Imperio 100%\\Curso\\", videos: [{ title: "x", url: "https://youtu.be/aaaaaaaaaaa", output: "01 - x" }] });
+  assert.ok(elsewhere.text.split("\r\n").includes('pushd "C:\\Users\\dipal\\Documents\\Imperio 100%%\\Curso" || goto sincarpeta'));
+  assert.equal(elsewhere.text.includes("%~dp0"), false);
 });
 
+// Líneas fijas de la plantilla: lo que queda de cada línea al quitarle lo que va entre comillas.
+const FIXED = [
+  /^$/, /^@echo off$/, /^setlocal DisableDelayedExpansion$/, /^chcp 65001 >nul$/, /^title downskool - videos con yt-dlp$/,
+  /^pushd  \|\| goto sincarpeta$/, /^where (yt-dlp|ffmpeg) >nul 2>nul \|\| goto instalar$/, /^where winget >nul 2>nul \|\| goto sinwinget$/,
+  /^goto (descargar|salir|fin|listo)$/, /^:(instalar|sinwinget|sincarpeta|salir|descargar|listo|fin)$/,
+  /^echo\($/, /^pause$/, /^exit \/b$/, /^set fallos=0$/, /^choice \/c SN \/n \/m $/, /^if errorlevel 2 goto salir$/,
+  /^winget install (yt-dlp\.yt-dlp|Gyan\.FFmpeg)$/, /^if not %errorlevel%==0 set \/a fallos\+=1$/, /^if %fallos%==0 goto listo$/,
+  /^echo \[\d+\/\d+\] $/, /^echo [A-Za-zÁ-ú ,.:^()\d%/-]+$/,
+  /^yt-dlp --no-playlist -P  --referer  (-[A-Za-z-]+ ?| )+ -o  $/,
+];
+
 test("nada de lo que venga de Skool puede salirse de las comillas en el .bat", () => {
-  const evil = 'x" & calc.exe & echo "\r\ncalc.exe\n%COMSPEC% ^& !x!';
-  const bat = ytdlpBatch({ videos: [{ title: evil, url: `https://vimeo.com/1?x=${encodeURIComponent(evil)}`, output: `Curso/${evil}` }] });
-  for (const line of bat.text.split("\r\n")) {
-    // Cada línea tiene un número par de comillas, y fuera de ellas no hay nada que venga del título.
-    assert.equal((line.match(/"/g) || []).length % 2, 0, line);
-    const outside = line.replace(/"[^"]*"/g, "");
-    assert.equal(/calc|COMSPEC/.test(outside), false, line);
+  // Títulos, rutas y enlaces con comillas, saltos de línea, tabuladores y símbolos de cmd.
+  const odd = 'x" & y & echo "\r\nz\n%COMSPEC% ^& !x! \t\u001a\u007f $HOME ${HOME} | < > ( ) \\';
+  for (const dir of ["", `C:\\Cursos\\${odd}`]) {
+    const bat = ytdlpBatch({
+      dir,
+      videos: [
+        { title: odd, url: `https://vimeo.com/1?x=${encodeURIComponent(odd)}`, output: "Curso/01 - x & y ^ ! $HOME ${HOME} 100%" },
+        { title: "", url: "https://youtu.be/aaaaaaaaaaa", output: "02 - z" },
+      ],
+    });
+    assert.equal(bat.count, 2);
+    for (const line of bat.text.split("\r\n")) {
+      // Sin caracteres de control, con las comillas emparejadas, y lo que queda fuera
+      // de ellas es siempre una línea fija de la plantilla.
+      assert.equal(/[\u0000-\u001f\u007f]/.test(line), false, JSON.stringify(line));
+      assert.equal((line.match(/"/g) || []).length % 2, 0, line);
+      const outside = line.replace(/"[^"]*"/g, "");
+      assert.ok(FIXED.some((pattern) => pattern.test(outside)), `fuera de las comillas: ${JSON.stringify(outside)}`);
+      // Dentro de las comillas, los "%" van siempre en pares (no hay variables que cmd pueda expandir),
+      // salvo la carpeta del propio archivo.
+      for (const quoted of line.match(/"[^"]*"/g) || []) {
+        if (quoted === '"%~dp0"') continue;
+        for (const run of quoted.match(/%+/g) || []) assert.equal(run.length % 2, 0, quoted);
+        assert.equal(/\\"$/.test(quoted), false, quoted); // nada acaba en barra invertida antes de la comilla
+      }
+    }
+    // yt-dlp no encuentra "$NOMBRE" que sustituir en la ruta de salida.
+    assert.equal(/-o "[^"]*\$[A-Za-z_{]/.test(bat.text), false);
   }
-  // Ninguna línea empieza por algo que no sea de la plantilla.
-  const starts = new Set(bat.text.split("\r\n").filter(Boolean).map((line) => line.split(" ")[0]));
-  for (const word of starts) assert.ok(["@echo", "chcp", "title", "cd", "where", "set", "echo", "echo.", "yt-dlp", "if", "goto", ":listo", ":instalar", ":sinwinget", ":fin", "choice", "winget", "pause"].includes(word), word);
-  // Los "%" van siempre doblados (no hay variables que cmd pueda expandir).
-  assert.equal(/(^|[^%])%COMSPEC%/.test(bat.text), false);
+});
+
+test("lo que no encaja en el .bat se deja fuera en vez de escribirse a medias", () => {
+  const ok = { title: "bien", url: "https://youtu.be/aaaaaaaaaaa", output: "01 - bien" };
+  const outputs = ["../fuera", "a/../../b", "/raiz", "C:/disco", "a\\b", "-o opcion", "a//b", "./x", "", "x".repeat(401)];
+  for (const output of outputs) {
+    const bat = ytdlpBatch({ videos: [ok, { title: "x", url: ok.url, output }] });
+    assert.equal(bat.count, 1, output);
+    assert.equal(bat.left, 1, output);
+  }
+  // Un enlace desmesurado tampoco entra; un título larguísimo se acorta al mostrarlo.
+  assert.equal(batchUrl(`https://example.com/${"a".repeat(2100)}`), null);
+  const long = ytdlpBatch({ videos: [{ ...ok, title: "t".repeat(5000) }] });
+  for (const line of long.text.split("\r\n")) assert.ok(line.length < 1000, `${line.length}`);
+  // Los ayudantes, por separado.
+  assert.equal(batQuoted('a"b\r\nc%d\\\\'), '"abc%%d"');
+  assert.equal(plainDollar("Gana $100 con $HOME y ${USER}"), "Gana $100 con HOME y {USER}");
+});
+
+test("en la carpeta del curso no puede haber un adjunto que cmd tome por un programa", () => {
+  // El .bat llama a estos programas por su nombre desde la carpeta del curso: ningún
+  // adjunto puede guardarse con un nombre que Windows ejecute en su lugar.
+  for (const program of ["yt-dlp", "ffmpeg", "where", "choice", "winget", "echo"]) {
+    for (const ext of ["com", "exe", "bat", "cmd", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msc", "ps1", "py", "pyw", "scr", "pif", "lnk"]) {
+      assert.equal(isSafeName(`${program}.${ext}`), false, `${program}.${ext}`);
+    }
+  }
 });

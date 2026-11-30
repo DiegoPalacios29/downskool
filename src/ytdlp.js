@@ -64,15 +64,23 @@ function ytdlpCommand({ url, output, format = "mp4", quality = "best", dir = "~/
 const YTDLP_BAT_NAME = "00 - Descargar videos de YouTube.bat";
 
 // Texto entre comillas dobles para un .bat: sin comillas ni caracteres de control
-// (no puede salirse de las comillas) y con "%" doblado ("%%" es un "%" literal).
+// (no puede salirse de las comillas), sin barras invertidas al final (se comerían
+// la comilla de cierre) y con "%" doblado ("%%" es un "%" literal).
 function batQuoted(value) {
-  return `"${String(value).replace(/["\u0000-\u001f\u007f]/g, "").replace(/%/g, "%%")}"`;
+  return `"${String(value).replace(/["\u0000-\u001f\u007f]/g, "").replace(/\\+$/, "").replace(/%/g, "%%")}"`;
+}
+
+// yt-dlp sustituye "$NOMBRE" y "${NOMBRE}" en la ruta de salida por variables del
+// sistema, y no hay forma de evitarlo: se quita el "$" que va delante de un nombre.
+// ("$100" no cambia.) downskool hace lo mismo con los nombres que guarda él.
+function plainDollar(text) {
+  return String(text).replace(/\$(?=[A-Za-z_{])/g, "");
 }
 
 /**
  * Enlace que se puede escribir en el .bat, o null si no es de fiar. Un enlace de
  * YouTube se reconstruye desde el identificador del video; cualquier otro tiene
- * que ser http(s) y llevar solo caracteres normales de una dirección.
+ * que ser http(s), no ser desmesurado y llevar solo caracteres normales de una dirección.
  * @param {string} link
  * @returns {string|null}
  */
@@ -91,7 +99,16 @@ function batchUrl(link) {
       : url.searchParams.get("v") || (url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/]+)/) || [])[1];
     if (/^[A-Za-z0-9_-]{11}$/.test(id || "")) return `https://www.youtube.com/watch?v=${id}`;
   }
+  if (url.href.length > 2000) return null;
   return /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]*$/.test(url.href) ? url.href : null;
+}
+
+// ¿Sirve como ruta de salida dentro de la carpeta del curso? Relativa, con "/", sin
+// subir de carpeta, sin empezar por "-" (parecería una opción) y de un largo razonable.
+function batchOutput(output) {
+  const text = String(output || "");
+  return !!text && text.length <= 400 && !/[\\:"\u0000-\u001f]/.test(text) && !/^[/-]/.test(text) &&
+    !text.split("/").some((part) => part === "" || part === "." || part === "..");
 }
 
 /**
@@ -101,56 +118,78 @@ function batchUrl(link) {
  *   extensión, relativa a la carpeta donde se guarda el .bat ("01 - Módulo/03 - Clase").
  * @param {string} [p.format]  mp4 | m4a | mp3 | wav
  * @param {string|number} [p.quality]
+ * @param {string} [p.dir]  carpeta del curso (ruta completa), si el .bat no se va a
+ *   guardar dentro de ella. Sin esto, trabaja en la carpeta donde está el propio .bat.
  * @returns {{ text: string, count: number, left: number }|null}  text: el archivo (con
  *   saltos de línea de Windows); count: videos incluidos; left: los que se dejaron fuera
- *   porque su enlace no era de fiar. null si no queda ninguno que incluir.
+ *   porque su enlace o su ruta no eran de fiar. null si no queda ninguno que incluir.
  */
-function ytdlpBatch({ videos, format = "mp4", quality = "best" }) {
-  const list = (videos || []).map((video) => ({ ...video, url: batchUrl(video.url) })).filter((video) => video.url && video.output);
+function ytdlpBatch({ videos, format = "mp4", quality = "best", dir = "" }) {
+  const list = (videos || [])
+    .map((video) => ({ ...video, url: batchUrl(video.url), output: plainDollar(video.output || "") }))
+    .filter((video) => video.url && batchOutput(video.output));
   if (!list.length) return null;
   const args = ytdlpFormatArgs(format, quality).map((a) => (a.startsWith("-") ? a : batQuoted(a))).join(" ");
+  // Los bloques de instalar y de avisos van antes de la lista de videos, y cada salida
+  // lleva su propia pausa: la ventana nunca se cierra sin que se pueda leer.
   const lines = [
     "@echo off",
+    "setlocal DisableDelayedExpansion",
     "chcp 65001 >nul",
     "title downskool - videos con yt-dlp",
-    'cd /d "%~dp0"',
+    // "%~dp0" es la carpeta donde está este archivo. pushd también entra en carpetas de red.
+    `pushd ${dir ? batQuoted(dir) : '"%~dp0"'} || goto sincarpeta`,
     "where yt-dlp >nul 2>nul || goto instalar",
     "where ffmpeg >nul 2>nul || goto instalar",
+    "goto descargar",
+    "",
+    ":instalar",
+    "echo Faltan yt-dlp o FFmpeg, los programas gratuitos que descargan estos videos.",
+    "where winget >nul 2>nul || goto sinwinget",
+    'choice /c SN /n /m "Instalarlos ahora? Pulsa S para instalar o N para salir: "',
+    "if errorlevel 2 goto salir",
+    ...YTDLP_INSTALL,
+    "echo(",
+    "echo Si se instalaron bien, cierra esta ventana y haz doble clic de nuevo en este archivo.",
+    "goto salir",
+    "",
+    ":sinwinget",
+    "echo Instala yt-dlp desde https://github.com/yt-dlp/yt-dlp y FFmpeg desde https://ffmpeg.org",
+    "echo y vuelve a hacer doble clic en este archivo.",
+    "goto salir",
+    "",
+    ":sincarpeta",
+    "echo No se pudo entrar en la carpeta del curso. Vuelve a descargarlo con downskool.",
+    "",
+    ":salir",
+    "echo(",
+    "pause",
+    "exit /b",
+    "",
+    ":descargar",
     "set fallos=0",
     `echo Descargando ${list.length} video^(s^) en esta carpeta. No cierres la ventana.`,
   ];
   list.forEach((video, i) => {
     // En el nombre, "%" pasa a "%%" para yt-dlp (que usa "%" en sus plantillas).
-    const template = `${String(video.output).replace(/%/g, "%%")}.%(ext)s`;
+    const template = `${video.output.replace(/%/g, "%%")}.%(ext)s`;
     lines.push(
-      "echo.",
-      `echo [${i + 1}/${list.length}] ${batQuoted(video.title || video.output)}`,
-      `yt-dlp --referer "https://www.skool.com/" ${args} -o ${batQuoted(template)} ${batQuoted(video.url)}`,
-      "if errorlevel 1 set /a fallos+=1",
+      "echo(",
+      `echo [${i + 1}/${list.length}] ${batQuoted(String(video.title || video.output).slice(0, 150))}`,
+      // -P ".": en esta carpeta, aunque la configuración de yt-dlp diga otra.
+      `yt-dlp --no-playlist -P "." --referer "https://www.skool.com/" ${args} -o ${batQuoted(template)} ${batQuoted(video.url)}`,
+      "if not %errorlevel%==0 set /a fallos+=1",
     );
   });
   lines.push(
-    "echo.",
+    "echo(",
     "if %fallos%==0 goto listo",
     `echo Terminado, pero %fallos% de ${list.length} no se pudieron descargar. Haz doble clic otra vez para reintentarlos.`,
     "goto fin",
     ":listo",
     "echo Listo: los videos quedaron junto a las demás lecciones del curso.",
-    "goto fin",
-    ":instalar",
-    "echo Faltan yt-dlp o FFmpeg, los programas gratuitos que descargan estos videos.",
-    "where winget >nul 2>nul || goto sinwinget",
-    'choice /c SN /n /m "Instalarlos ahora? Pulsa S para instalar o N para salir: "',
-    "if errorlevel 2 goto fin",
-    ...YTDLP_INSTALL,
-    "echo.",
-    "echo Si se instalaron bien, cierra esta ventana y haz doble clic de nuevo en este archivo.",
-    "goto fin",
-    ":sinwinget",
-    "echo Instala yt-dlp desde https://github.com/yt-dlp/yt-dlp y FFmpeg desde https://ffmpeg.org",
-    "echo y vuelve a hacer doble clic en este archivo.",
     ":fin",
-    "echo.",
+    "echo(",
     "pause",
   );
   return { text: `${lines.join("\r\n")}\r\n`, count: list.length, left: (videos || []).length - list.length };
@@ -167,6 +206,8 @@ function downloadsDirFrom(fullPath, relative) {
   return parts.slice(0, parts.length - depth).join(sep);
 }
 
-const DownskoolYtDlp = { YTDLP_INSTALL, YTDLP_BAT_NAME, ytdlpFormatArgs, ytdlpCommand, batchUrl, ytdlpBatch, downloadsDirFrom };
+const DownskoolYtDlp = {
+  YTDLP_INSTALL, YTDLP_BAT_NAME, ytdlpFormatArgs, ytdlpCommand, batQuoted, plainDollar, batchUrl, ytdlpBatch, downloadsDirFrom,
+};
 if (typeof module !== "undefined") module.exports = DownskoolYtDlp;
 else self.DownskoolYtDlp = DownskoolYtDlp;
