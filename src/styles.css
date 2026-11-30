@@ -95,6 +95,8 @@ button.plain { background: none; color: var(--accent); border: 1px solid var(--l
 .check { display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer; }
 
 /* Panel de yt-dlp */
+#bring { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+#bring p { margin-bottom: 8px; }
 #ytdlp { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 #ytdlp h2 { font-size: 16px; margin-bottom: 6px; }
 #ytdlp h3 { font-size: 14px; margin: 16px 0 4px; }

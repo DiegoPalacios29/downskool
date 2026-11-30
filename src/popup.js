@@ -16,7 +16,10 @@ function cleanTitle(t) {
 const prefs = {
   format: "mp4", quality: "best", dest: "", text: true, parallel: 2, index: true, fullText: false,
   attachments: true, lessonFolders: true, skipExisting: true, transcript: false, transcriptFormat: "txt",
+  communityFolder: true,
 };
+// Nombre de la comunidad de la pestaña abierta (lo da la página de Skool).
+let community = "";
 
 async function loadPrefs() {
   try {
@@ -33,6 +36,7 @@ async function loadPrefs() {
   $("skip").checked = prefs.skipExisting !== false;
   $("index").checked = prefs.index !== false;
   $("fulltext").checked = prefs.fullText === true;
+  $("community").checked = prefs.communityFolder !== false;
   $("transcript").checked = prefs.transcript === true;
   $("transcript-format").value = ["txt", "md", "srt", "vtt"].includes(prefs.transcriptFormat) ? prefs.transcriptFormat : "txt";
   syncTranscript();
@@ -60,6 +64,11 @@ for (const id of ["format", "quality", "parallel"]) {
   });
 }
 
+$("community").addEventListener("change", () => {
+  prefs.communityFolder = $("community").checked;
+  syncDest();
+  savePrefs();
+});
 $("transcript").addEventListener("change", () => {
   prefs.transcript = $("transcript").checked;
   syncTranscript();
@@ -74,11 +83,14 @@ $("transcript-format").addEventListener("change", () => {
 function syncDest() {
   const dest = DownskoolDest.parseDest($("dest").value);
   const hint = $("dest-hint");
-  hint.hidden = !dest.subdir;
-  hint.textContent = !dest.subdir ? ""
-    : dest.target
-      ? `Se guarda en ${dest.target} › <Curso>. La primera vez el navegador te pedirá elegir esa carpeta para darle permiso.`
-      : `Se guarda en Descargas › ${dest.subdir.split("/").join(" › ")} › <Curso>.`;
+  // Con la carpeta de la comunidad: <destino> › <Comunidad> › <Curso>.
+  const group = community && $("community").checked ? ` › ${community}` : "";
+  hint.hidden = !dest.subdir && !group;
+  hint.textContent = dest.target
+    ? `Se guarda en ${dest.target}${group} › <Curso>. La primera vez el navegador te pedirá elegir esa carpeta para darle permiso.`
+    : dest.subdir || group
+      ? `Se guarda en Descargas${dest.subdir ? ` › ${dest.subdir.split("/").join(" › ")}` : ""}${group} › <Curso>.`
+      : "";
 }
 
 $("dest").addEventListener("input", () => {
@@ -121,7 +133,9 @@ async function startJob(tabId, course, items, extra = {}) {
     parallel: prefs.parallel, index: prefs.index !== false, fullText: prefs.fullText === true,
     attachments: prefs.attachments !== false, lessonFolders: prefs.lessonFolders !== false,
     skipExisting: prefs.skipExisting !== false,
-    transcript: prefs.transcript === true, transcriptFormat: prefs.transcriptFormat || "txt", ...extra,
+    transcript: prefs.transcript === true, transcriptFormat: prefs.transcriptFormat || "txt",
+    // Carpeta que agrupa los cursos de la comunidad ("" si no se quiere).
+    community: prefs.communityFolder !== false ? community : "", ...extra,
   };
   await chrome.storage.session.set({ [jobId]: job });
   chrome.tabs.create({ url: chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(jobId)}`) });
@@ -356,6 +370,11 @@ async function main() {
     chrome.tabs.sendMessage(tab.id, { type: "list-lessons" }).catch(() => null),
     chrome.runtime.sendMessage({ type: "get-videos", tabId: tab.id }),
   ]);
+
+  community = (course && typeof course.community === "string" && course.community.trim()) || "";
+  $("community-row").hidden = !community;
+  $("community-label").textContent = `Carpeta de la comunidad: «${community}»`;
+  syncDest();
 
   const shownCourse = renderCourse(tab, course);
   const shownCourses = renderCourses(tab, course && course.courses, !shownCourse);

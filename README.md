@@ -47,6 +47,17 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   `<Lección> - transcripción.txt` y los subtítulos con el mismo nombre que el video, para
   que el reproductor los cargue solo. Funciona con el video propio de Skool; los de
   YouTube, Vimeo, Loom o Wistia no la traen por esta vía.
+- **Carpeta de la comunidad:** los cursos de una misma comunidad de Skool van juntos,
+  dentro de una carpeta con su nombre: `<Destino>/<Comunidad>/<Curso>/…`. Se puede
+  desactivar en el panel. Si ya tenías cursos descargados sueltos, muévelos dentro de la
+  carpeta de la comunidad para que **Saltar lo ya descargado** los reconozca.
+- **Adjuntos que quedan en Descargas:** para guardar un archivo en la carpeta elegida,
+  downskool tiene que poder leerlo, y hay servidores que no lo permiten (por ejemplo, un
+  `.zip` alojado en el sitio de quien creó el curso). En ese caso lo baja el navegador,
+  que solo sabe guardar en Descargas. Al terminar, la página ofrece **Traerlos a la
+  carpeta**: te pide permiso solo para esos servidores, guarda los archivos en la carpeta
+  del curso y borra la copia de Descargas. El permiso queda dado para las próximas veces
+  (se puede quitar en la página de la extensión del navegador).
 - **Guardar en:** una subcarpeta de Descargas (escribe su nombre, p. ej. `Cursos`) o
   cualquier otra carpeta del disco (pega su ruta, p. ej.
   `C:\Users\tú\Documents\Cursos`). Ver [Carpeta de destino](#carpeta-de-destino).

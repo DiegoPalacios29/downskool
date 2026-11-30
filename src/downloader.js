@@ -972,8 +972,9 @@ async function processItem(src, base, job, onProgress) {
  *   el archivo, dejar que lo baje el navegador (acaba en Descargas).
  *   `existing(relative)`: al saltar lo ya descargado, dice si ese archivo ya quedó
  *   en Descargas la otra vez (solo se consulta cuando acabaría ahí).
- * @returns {Promise<{ path?: string, linked?: boolean, skipped?: string, kept?: boolean }>}
- *   kept: no se bajó porque ya estaba en Descargas.
+ * @returns {Promise<{ path?: string, linked?: boolean, skipped?: string, kept?: boolean, id?: number, origins?: string[] }>}
+ *   kept: no se bajó porque ya estaba en Descargas. id, origins: si lo bajó el navegador
+ *   (a Descargas), su descarga y los servidores de los que vino.
  *   path: ruta guardada; linked: false si quedó en Descargas habiendo carpeta
  *   elegida; skipped: "page" (era una página web), "type" (tipo no permitido) o
  *   "blocked" (no se pudo leer y no había alternativa).
@@ -1031,7 +1032,24 @@ async function saveUrl(url, placeFor, { fallback = true, existing = null } = {})
     await chrome.downloads.erase({ id }).catch(() => {});
     return { skipped: "page" };
   }
-  return { path: await savedPath(id), linked: !destDir };
+  // De qué servidores vino (el enlace y, si redirigió, el destino final): con permiso
+  // para ellos, otra vez se podría guardar directamente en la carpeta elegida.
+  const origins = [...new Set([url, item && item.finalUrl, item && item.url].map((link) => {
+    try {
+      const parsed = new URL(link);
+      return parsed.protocol === "https:" ? parsed.origin : "";
+    } catch {
+      return "";
+    }
+  }).filter(Boolean))];
+  return { path: await savedPath(id), linked: !destDir, id, origins };
+}
+
+// Borra un archivo que bajó el navegador (y su entrada en el historial de descargas).
+async function removeDownload(id) {
+  if (!Number.isInteger(id)) return;
+  await chrome.downloads.removeFile(id).catch(() => {});
+  await chrome.downloads.erase({ id }).catch(() => {});
 }
 
 /**
@@ -1095,13 +1113,16 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
     for (let at = left.findIndex((entry) => entry.key === key); at >= 0; at = left.findIndex((entry) => entry.key === key)) {
       const [entry] = left.splice(at, 1);
       const path = await existingFile(entry.path, entry.downloads ? { inDownloads: true } : {});
-      if (path) return { path, downloads: !!entry.downloads };
+      if (path) return { path, downloads: !!entry.downloads, id: entry.id, origins: entry.origins };
     }
     return null;
   };
   // Anota lo guardado (o lo que ya estaba) de cada recurso, por si hay que reintentar.
-  const keep = (key, path, downloads) => result.saved.push({ key, path, downloads: !!downloads });
-  const out = { local: { files: {}, images: {} }, saved: 0, kept: 0, elsewhere: 0, missed: [] };
+  // De lo que quedó en Descargas se anota también su descarga y de qué servidores vino.
+  const keep = (key, path, downloads, from = {}) => result.saved.push({
+    key, path, downloads: !!downloads, ...(downloads ? { id: from.id, origins: from.origins || [] } : {}),
+  });
+  const out = { local: { files: {}, images: {} }, saved: 0, kept: 0, elsewhere: 0, brought: 0, missed: [] };
 
   const resources = DownskoolText.resourceList(text.resources);
   for (const [i, resource] of resources.entries()) {
@@ -1111,9 +1132,12 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
     try {
       // ¿Lo guardó ya el intento anterior? (al reintentar)
       const was = left.length ? await before(key) : null;
-      if (was) {
+      // "Traerlos a la carpeta": lo que quedó en Descargas se intenta bajar otra vez,
+      // ahora que hay permiso para su servidor.
+      const stale = was && was.downloads && job.bring && destDir ? was : null;
+      if (was && !stale) {
         used.add(was.path.split("/").pop().toLowerCase());
-        keep(key, was.path, was.downloads);
+        keep(key, was.path, was.downloads, was);
         if (was.downloads) {
           out.elsewhere++;
         } else {
@@ -1159,7 +1183,8 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
         return safe ? relative : null;
         // Con carpeta elegida, un archivo cuyo servidor no deja guardarlo en ella acaba
         // en Descargas: si ya quedó ahí la otra vez, tampoco se vuelve a bajar.
-      }, { existing: skip && destDir ? (relative) => lookup(relative, true) : null });
+        // (Al traerlo a la carpeta, si sigue sin poder leerse, vale el que ya está en Descargas.)
+      }, { existing: stale ? () => stale.path : skip && destDir ? (relative) => lookup(relative, true) : null });
       if (got.skipped === "type") throw new Error("no es un tipo de archivo que se baje solo: descárgalo tú desde Skool si confías en él");
       if (got.skipped === "page") {
         // El enlace abre una página, no el archivo: se queda como enlace (si era un
@@ -1168,13 +1193,19 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
         continue;
       }
       used.add(got.path.split("/").pop().toLowerCase()); // el nombre queda ocupado solo si se guardó
-      keep(key, got.path, got.kept || !got.linked);
+      keep(key, got.path, got.kept || !got.linked, got.kept ? stale || {} : got);
       if (got.kept) {
         out.elsewhere++;
       } else if (got.linked) {
         result.attachments.push(got.path);
         out.local.files[i] = href(got.path);
-        out.saved++;
+        if (stale) {
+          // Ya está en la carpeta: la copia de Descargas sobra.
+          await removeDownload(stale.id);
+          out.brought++;
+        } else {
+          out.saved++;
+        }
       } else {
         out.elsewhere++;
       }
@@ -1710,7 +1741,8 @@ async function main() {
   const dest = DownskoolDest.parseDest(job.dest);
   destDir = await openDestination(dest);
   destPath = destDir ? dest.target : "";
-  const root = destDir ? "" : dest.subdir;
+  // Dentro, si se pidió, la carpeta de la comunidad, que agrupa sus cursos.
+  const root = [destDir ? "" : dest.subdir, job.community ? safeName(job.community) : ""].filter(Boolean).join("/");
   // Una carpeta por curso. Dos títulos distintos pueden dar el mismo nombre de
   // carpeta (p. ej. "Curso A" y "Curso A?"): el segundo pasa a ser "Curso A (2)".
   // Al reintentar se conservan las carpetas de la primera vez (job.folders).
@@ -1724,7 +1756,7 @@ async function main() {
   }
   const folderOf = (item) => [root, courseFolder.get(item.course || job.course || "")]
     .filter(Boolean).map((part) => `${part}/`).join("");
-  const place = (destDir ? destPath : "tu carpeta de descargas") + (root ? ` › ${root}` : "");
+  const place = (destDir ? destPath : "tu carpeta de descargas") + (root ? ` › ${root.split("/").join(" › ")}` : "");
   // Carpeta del curso de una lección ("" si es un video suelto, que no tiene).
   const courseDir = (item) => (courseFolder.get(item.course || job.course || "") ? folderOf(item) : "");
 
@@ -1864,10 +1896,11 @@ async function main() {
         show("bajando adjuntos…", "muted");
         const extras = await saveExtras(job, item, lesson, base, result, skip, prior.saved);
         local = extras.local;
-        fresh = extras.saved > 0;
+        fresh = extras.saved > 0 || extras.brought > 0;
         result.missed = extras.missed.length;
         if (extras.saved) notes.push(`${extras.saved} adjunto(s)`);
         if (extras.kept) notes.push(`${extras.kept} adjunto(s) que ya estaban`);
+        if (extras.brought) notes.push(`${extras.brought} adjunto(s) traído(s) de Descargas a la carpeta`);
         if (extras.elsewhere) notes.push(`${extras.elsewhere} adjunto(s) en tu carpeta de Descargas (su servidor no dejó guardarlos en la carpeta elegida)`);
         if (extras.missed.length) {
           stats.missed += extras.missed.length;
@@ -2075,69 +2108,114 @@ async function main() {
     const r = results[i];
     return r.state === "failed" || r.state === "cancelled" || (r.state === "external" && r.error) || r.missed > 0 || r.unread || r.transcriptFailed;
   }));
+  /**
+   * Abre un trabajo nuevo con algunas lecciones de este (las de `chosen`, por su
+   * posición). Se conservan el mapa del curso (para el índice), sus carpetas y lo que
+   * pasó con las demás; de cada lección no se vuelve a bajar lo que ya guardó.
+   * @param {Set<number>} chosen
+   * @param {object} [extra]  campos del trabajo nuevo (p. ej. bring: true).
+   * @returns {Promise<string|null>} mensaje de error, o null si ya se abrió.
+   */
+  const startAgain = async (chosen, extra = {}) => {
+    const keyOf = (item) => lessonKey(item.course || job.course || "", item.lessonId);
+    // Lo que no se repite conserva su resultado, para el índice y la lista de
+    // yt-dlp. El texto solo hace falta para el documento con todo el texto.
+    const carry = (withText) => {
+      const carried = { ...((job.carried && job.carried.results) || {}) };
+      job.items.forEach((item, i) => {
+        if (!item.lessonId) return;
+        if (chosen.has(i)) {
+          delete carried[keyOf(item)];
+          return;
+        }
+        const { state, files, attachments, link, error, note, reviewed, text } = results[i];
+        carried[keyOf(item)] = { state, files, attachments, link, error, note, reviewed, text: job.fullText ? text : null };
+      });
+      if (!withText) for (const key of Object.keys(carried)) carried[key] = { ...carried[key], text: null };
+      return carried;
+    };
+    const merged = (...lists) => [...new Set(lists.flat())];
+    const repeated = new Set([...chosen].map(orderOf));
+    const items = [...chosen].map((i) => {
+      const before = job.items[i].prior || { files: [], saved: [] };
+      const now = results[i];
+      // Si la lección se revisó entera, lo anotado ahora ya incluye lo de antes.
+      const seen = new Set();
+      const saved = (now.reviewed ? now.saved : [...before.saved, ...now.saved]).filter((entry) => {
+        const id = `${entry.key}\u0001${entry.path}`;
+        return !seen.has(id) && seen.add(id);
+      });
+      return {
+        ...job.items[i],
+        order: orderOf(i),
+        // Dos lecciones con la misma ruta siguen sin poder usar "ya está descargado".
+        noSkip: !!job.items[i].noSkip || shared.has(bases[i]),
+        // Lo que ya quedó guardado de esta lección (en este intento o en los anteriores).
+        prior: { files: merged(before.files, now.files), saved },
+      };
+    });
+    const nextId = `job:${Date.now()}`;
+    const next = (withText) => ({
+      ...job,
+      bring: false,
+      ...extra,
+      items,
+      courses: undefined,
+      skipped: [],
+      folders: Object.fromEntries(courseFolder),
+      carried: { results: carry(withText), external: allExternal.filter((x) => !repeated.has(x.index)) },
+    });
+    // Si con el texto no cabe en la memoria de la sesión, va sin él (se vuelve a pedir a Skool).
+    try {
+      await chrome.storage.session.set({ [nextId]: next(true) })
+        .catch(() => chrome.storage.session.set({ [nextId]: next(false) }));
+    } catch (err) {
+      return err.message;
+    }
+    location.href = chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(nextId)}`);
+    return null;
+  };
+
   if (again.size) {
     $("retry").textContent = `Reintentar lo que falló (${again.size})`;
     $("retry").hidden = false;
     $("retry").onclick = async () => {
       $("retry").disabled = true;
-      const keyOf = (item) => lessonKey(item.course || job.course || "", item.lessonId);
-      // Lo que no se reintenta conserva su resultado, para el índice y la lista de
-      // yt-dlp. El texto solo hace falta para el documento con todo el texto.
-      const carry = (withText) => {
-        const carried = { ...((job.carried && job.carried.results) || {}) };
-        job.items.forEach((item, i) => {
-          if (!item.lessonId) return;
-          if (again.has(i)) {
-            delete carried[keyOf(item)];
-            return;
-          }
-          const { state, files, attachments, link, error, note, reviewed, text } = results[i];
-          carried[keyOf(item)] = { state, files, attachments, link, error, note, reviewed, text: job.fullText ? text : null };
-        });
-        if (!withText) for (const key of Object.keys(carried)) carried[key] = { ...carried[key], text: null };
-        return carried;
-      };
-      const merged = (...lists) => [...new Set(lists.flat())];
-      const retried = new Set([...again].map(orderOf));
-      const items = [...again].map((i) => {
-        const before = job.items[i].prior || { files: [], saved: [] };
-        const now = results[i];
-        // Si la lección se revisó entera, lo anotado ahora ya incluye lo de antes.
-        const seen = new Set();
-        const saved = (now.reviewed ? now.saved : [...before.saved, ...now.saved]).filter((entry) => {
-          const id = `${entry.key}\u0001${entry.path}`;
-          return !seen.has(id) && seen.add(id);
-        });
-        return {
-          ...job.items[i],
-          order: orderOf(i),
-          // Dos lecciones con la misma ruta siguen sin poder usar "ya está descargado".
-          noSkip: !!job.items[i].noSkip || shared.has(bases[i]),
-          // Lo que ya quedó guardado de esta lección (en este intento o en los anteriores).
-          prior: { files: merged(before.files, now.files), saved },
-        };
-      });
-      // Un trabajo nuevo con esas lecciones. Se conservan el mapa del curso (para el
-      // índice) y sus carpetas, y de cada lección no se vuelve a bajar lo que ya guardó.
-      const retryId = `job:${Date.now()}`;
-      const retry = (withText) => ({
-        ...job,
-        items,
-        courses: undefined,
-        skipped: [],
-        folders: Object.fromEntries(courseFolder),
-        carried: { results: carry(withText), external: allExternal.filter((x) => !retried.has(x.index)) },
-      });
-      // Si con el texto no cabe en la memoria de la sesión, va sin él (se vuelve a pedir a Skool).
-      try {
-        await chrome.storage.session.set({ [retryId]: retry(true) })
-          .catch(() => chrome.storage.session.set({ [retryId]: retry(false) }));
-      } catch (err) {
+      const failed = await startAgain(again);
+      if (failed) {
         $("retry").disabled = false;
-        status(`No se pudo preparar el reintento (${err.message}). Vuelve a lanzar la descarga desde el panel.`);
+        status(`No se pudo preparar el reintento (${failed}). Vuelve a lanzar la descarga desde el panel.`);
+      }
+    };
+  }
+
+  // Adjuntos que quedaron en Descargas porque su servidor no deja que la extensión
+  // los lea. Con permiso para esos servidores (lo da la persona, con un clic) se
+  // pueden guardar en la carpeta elegida; después, la copia de Descargas se borra.
+  const stranded = destDir
+    ? results.flatMap((r, i) => r.saved.filter((entry) => entry.downloads && (entry.origins || []).length).map((entry) => ({ i, origins: entry.origins })))
+    : [];
+  if (stranded.length && !cancelled()) {
+    const origins = [...new Set(stranded.flatMap((entry) => entry.origins))];
+    const hosts = origins.map((origin) => new URL(origin).hostname);
+    $("bring-text").textContent = `${stranded.length} adjunto(s) quedaron en tu carpeta de Descargas: su servidor (${hosts.join(", ")}) no deja que downskool los lea, ` +
+      "y el navegador solo sabe guardar ahí. Si das permiso a downskool para ese servidor, los guarda en la carpeta del curso y borra la copia de Descargas. " +
+      "El permiso queda dado para las próximas veces.";
+    $("bring").hidden = false;
+    $("bring-ok").onclick = async () => {
+      $("bring-ok").disabled = true;
+      // La petición de permiso tiene que ir lo primero tras el clic.
+      const granted = await chrome.permissions.request({ origins: origins.map((origin) => `${origin}/*`) }).catch(() => false);
+      if (!granted) {
+        $("bring-ok").disabled = false;
+        $("bring-text").textContent += " (Sin ese permiso se quedan en Descargas.)";
         return;
       }
-      location.href = chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(retryId)}`);
+      const failed = await startAgain(new Set(stranded.map((entry) => entry.i)), { bring: true });
+      if (failed) {
+        $("bring-ok").disabled = false;
+        status(`No se pudo preparar el traslado (${failed}). Vuelve a lanzar la descarga desde el panel.`);
+      }
     };
   }
 }

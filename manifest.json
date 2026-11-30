@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "downskool",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Descarga gratis los videos de tus cursos de Skool en MP4, MP3, M4A o WAV, con el texto de cada lección.",
   "icons": {
     "16": "icons/icon16.png",
@@ -21,6 +21,9 @@
     "downloads",
     "storage",
     "tabs"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
   ],
   "host_permissions": [
     "https://*.skool.com/*",
