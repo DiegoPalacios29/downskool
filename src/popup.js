@@ -313,7 +313,11 @@ function renderCurrent(tab, videos) {
     const name = title + (videos.length > 1 ? ` (${i + 1})` : "");
     const btn = el("button", { textContent: "Descargar" });
     btn.addEventListener("click", () =>
-      startJob(tab.id, "", [{ kind: "url", url: v.url, type: v.type, title: name, lessonId: i === 0 ? lessonId : undefined }]));
+      startJob(tab.id, "", [{
+        kind: "url", url: v.url, type: v.type, title: name,
+        // La lección y su página, para guardar su texto aunque luego se use otra pestaña.
+        lessonId: i === 0 ? lessonId : undefined, courseUrl: i === 0 && lessonId ? tab.url : undefined,
+      }]));
     list.append(el("div", { className: "item" },
       el("div", {}, el("strong", { textContent: name }), el("div", { className: "muted", textContent: `${v.source} · ${v.type.toUpperCase()}` })),
       btn));
