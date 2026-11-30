@@ -31,7 +31,8 @@ function safeName(name, title = true) {
 function cleanName(name, title) {
   return String(name || "video")
     // Caracteres invisibles o que cambian el sentido del texto.
-    .replace(/[\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
+    // (El "unidor" U+200D se conserva: forma parte de los emojis compuestos.)
+    .replace(/[\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
     .replace(title ? /\s*[|·-]\s*Skool\s*$/i : /^$/, "")
     .replace(/[\\/:*?"<>|\u0000-\u001f~%]+/g, " ")
     // Sin "$" ni "`": yt-dlp sustituye "$NOMBRE" por variables del sistema y una
@@ -151,6 +152,7 @@ async function fetchWithRetry(url, { range, as = "bytes", init = {} } = {}, trie
     try {
       // (`credentials` va al final: nada de lo que se pase en `init` puede cambiarlo.)
       const res = await fetch(url, { signal: control.aborter.signal, ...init, headers, credentials: "omit" });
+      if (res.url) webUrl(res.url); // también el destino de una redirección
       if ([401, 403, 410].includes(res.status)) throw fatalHttp(url, res);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       if (as === "text") return await res.text();
@@ -1236,7 +1238,10 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
       const was = left.length ? await before(key) : null;
       // "Traerlos a la carpeta": lo que quedó en Descargas se intenta bajar otra vez,
       // ahora que hay permiso para su servidor.
-      const stale = was && was.downloads && job.bring && destDir && Number.isInteger(was.id) ? was : null;
+      // Solo los de servidores para los que se acaba de dar permiso; los demás siguen como estaban.
+      const granted = Array.isArray(job.granted) ? job.granted : [];
+      const offered = was && (was.origins || []).length > 0 && (was.origins || []).every((origin) => granted.includes(origin));
+      const stale = was && was.downloads && job.bring && destDir && Number.isInteger(was.id) && offered ? was : null;
       // Si al traerlo algo falla, sigue en Descargas: se anota ahí, como estaba.
       const stays = () => {
         used.add(stale.path.split("/").pop().toLowerCase());
@@ -1281,6 +1286,16 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
         if (!resource.url) throw new Error("Skool no dio su enlace");
         continue; // un enlace a una página se queda como enlace
       }
+      // Una dirección que no se pide (no es https, o es de la red local) se queda como
+      // enlace en el texto, igual que un enlace a una página.
+      if (!resource.fileId) {
+        try {
+          webUrl(url);
+        } catch {
+          if (stale) stays();
+          continue;
+        }
+      }
       const got = await saveUrl(url, (type) => {
         const wanted = DownskoolAttachments.attachmentName(resource, url, i + 1, type);
         if (!DownskoolAttachments.isSafeName(wanted)) return null;
@@ -1322,7 +1337,10 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
     } catch (err) {
       if (err.cancelled) throw err;
       // Al traerlo a la carpeta: si falla, el archivo sigue en Descargas.
-      const stale = job.bring && result.saved.every((entry) => entry.key !== key) ? prior.find((entry) => entry.key === key && entry.downloads) : null;
+      const granted = Array.isArray(job.granted) ? job.granted : [];
+      const stale = job.bring && result.saved.every((entry) => entry.key !== key)
+        ? prior.find((entry) => entry.key === key && entry.downloads && (entry.origins || []).length > 0 && (entry.origins || []).every((origin) => granted.includes(origin)))
+        : null;
       if (stale && (await existingFile(stale.path, { inDownloads: true }))) {
         used.add(stale.path.split("/").pop().toLowerCase());
         keep(key, stale.path, true, { ...stale, tried: true });
@@ -1807,7 +1825,7 @@ async function readCourses(job) {
 async function skoolTab(tabId) {
   const onSkool = (tab) => /^https:\/\/([^/]+\.)?skool\.com\//.test((tab && tab.url) || "");
   if (Number.isInteger(tabId) && (await chrome.tabs.get(tabId).then(onSkool, () => false))) return tabId;
-  const others = await chrome.tabs.query({ url: "https://*.skool.com/*" }).catch(() => []);
+  const others = (await chrome.tabs.query({ url: "https://*.skool.com/*" }).catch(() => [])).filter(onSkool);
   return others.length ? others[0].id : tabId;
 }
 
@@ -1815,8 +1833,8 @@ async function main() {
   const asked = new URLSearchParams(location.search).get("job") || "";
   const jobId = /^job:\d+$/.test(asked) ? asked : "";
   const job = jobId && (await chrome.storage.session.get(jobId))[jobId];
-  // La lista (con enlaces temporales de los videos) no se queda guardada al cerrar la página.
-  if (jobId) window.addEventListener("pagehide", () => chrome.storage.session.remove(jobId).catch(() => {}));
+  // (La lista se borra al terminar. Mientras tanto se conserva, para poder recargar la
+  // página; está en la memoria de la sesión, que se vacía al cerrar el navegador.)
   if (!job) throw new Error("No se encontró la lista de descargas. Vuelve a intentarlo desde el panel.");
   job.format = FORMAT_LABEL[job.format] ? job.format : "mp4";
   job.quality = job.quality || "best";
@@ -2269,9 +2287,14 @@ async function main() {
     const r = results[i];
     return r.state === "failed" || r.state === "cancelled" || (r.state === "external" && r.error) || r.missed > 0 || r.unread || r.transcriptFailed;
   }));
-  // Este trabajo era un traslado de adjuntos y el permiso era solo para esta vez: se retira.
+  // Este trabajo era un traslado de adjuntos y el permiso era solo para esta vez: se
+  // retira, servidor a servidor. (Si la página se cierra antes, lo retira el navegador
+  // al abrirse: está anotado en pendingRevoke; ver background.js.)
   if (job.bring && Array.isArray(job.revoke) && job.revoke.length) {
-    await chrome.permissions.remove({ origins: job.revoke }).catch(() => {});
+    for (const origin of job.revoke) await chrome.permissions.remove({ origins: [origin] }).catch(() => {});
+    const { pendingRevoke = [] } = await chrome.storage.local.get("pendingRevoke").catch(() => ({}));
+    const rest = (Array.isArray(pendingRevoke) ? pendingRevoke : []).filter((origin) => !job.revoke.includes(origin));
+    await (rest.length ? chrome.storage.local.set({ pendingRevoke: rest }) : chrome.storage.local.remove("pendingRevoke")).catch(() => {});
   }
 
   /**
@@ -2330,6 +2353,7 @@ async function main() {
       ...job,
       bring: false,
       revoke: [],
+      granted: [],
       ...extra,
       items,
       courses: undefined,
@@ -2393,10 +2417,12 @@ async function main() {
       "El permiso se retira al terminar, salvo que marques la casilla.";
     $("bring-text").textContent = explain;
     $("bring").hidden = false;
+    // Los permisos que ya se tenían (de un "recordar" anterior) no se retiran después.
+    const patterns = origins.map((origin) => `${origin}/*`);
+    const held = await Promise.all(patterns.map((pattern) => chrome.permissions.contains({ origins: [pattern] }).catch(() => false)));
     $("bring-ok").onclick = async () => {
       $("bring-ok").disabled = true;
       // La petición de permiso tiene que ir lo primero tras el clic.
-      const patterns = origins.map((origin) => `${origin}/*`);
       const keep = $("bring-keep").checked;
       const granted = await chrome.permissions.request({ origins: patterns }).catch(() => false);
       if (!granted) {
@@ -2404,8 +2430,14 @@ async function main() {
         $("bring-text").textContent = `${explain} (Sin ese permiso se quedan en Descargas.)`;
         return;
       }
-      // Si no se pidió recordarlo, el permiso se retira cuando termine el traslado.
-      const failed = await startAgain(both, { bring: true, revoke: keep ? [] : patterns });
+      // Si no se pidió recordarlo, el permiso se retira cuando termine el traslado: se
+      // anota ya, por si la página se cierra antes.
+      const revoke = keep ? [] : patterns.filter((_, n) => !held[n]);
+      if (revoke.length) {
+        const { pendingRevoke = [] } = await chrome.storage.local.get("pendingRevoke").catch(() => ({}));
+        await chrome.storage.local.set({ pendingRevoke: [...new Set([...(Array.isArray(pendingRevoke) ? pendingRevoke : []), ...revoke])] }).catch(() => {});
+      }
+      const failed = await startAgain(both, { bring: true, revoke, granted: origins });
       if (failed) {
         $("bring-ok").disabled = false;
         status(`No se pudo preparar el traslado (${failed}). Vuelve a lanzar la descarga desde el panel.`);

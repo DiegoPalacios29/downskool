@@ -91,9 +91,22 @@ chrome.webRequest.onBeforeRequest.addListener(
 
 // Skool cambia de lección sin recargar: al cambiar la URL se vacía la lista.
 chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.url) queue = queue.then(() => setVideos(tabId, []));
+  // (Si la pestaña sale de Skool, la dirección nueva no se ve: basta con que empiece a cargar.)
+  if (info.url || info.status === "loading") queue = queue.then(() => setVideos(tabId, []));
 });
 chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove(key(tabId)));
+
+// Un permiso dado "solo para esta vez" (al traer adjuntos a la carpeta) que no se llegó
+// a retirar porque se cerró la página: se retira al abrir el navegador.
+async function revokePending() {
+  const { pendingRevoke } = await chrome.storage.local.get("pendingRevoke").catch(() => ({}));
+  if (!Array.isArray(pendingRevoke) || !pendingRevoke.length) return;
+  for (const origin of pendingRevoke) await chrome.permissions.remove({ origins: [origin] }).catch(() => {});
+  await chrome.storage.local.remove("pendingRevoke").catch(() => {});
+}
+chrome.runtime.onStartup.addListener(() => {
+  revokePending();
+});
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Solo se atiende a la propia extensión (su panel y su página de descargas).

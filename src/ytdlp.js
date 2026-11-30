@@ -37,13 +37,18 @@ function ytdlpFormatArgs(format, quality) {
 // comillas ni caracteres de control, y sin los símbolos con los que esos intérpretes
 // sustituyen texto dentro de las comillas ("%" en cmd; "$" y "`" en PowerShell).
 function q(value) {
-  return `"${String(value).replace(/["\u0000-\u001f\u007f%$`]/g, "").replace(/\\+$/, "")}"`;
+  return `"${String(value).replace(/["\u0000-\u001f\u007f-\u009f%$`]/g, "").replace(/\\+$/, "")}"`;
 }
+
+// Símbolos con los que el Símbolo del sistema o PowerShell sustituirían o cortarían un
+// texto entre comillas dobles: "%", "$", "`" y las comillas tipográficas, que PowerShell
+// trata igual que las comillas normales. Una línea que tuviera que llevar alguno no se ofrece.
+const UNSAFE_IN_DOUBLE_QUOTES = /["%$`\u2018-\u201f]/;
 
 // Entre comillas simples, para una terminal de macOS o Linux: ahí dentro no se
 // sustituye nada; la comilla simple se cierra, se escapa y se vuelve a abrir.
 function sq(value) {
-  return `'${String(value).replace(/[\u0000-\u001f\u007f]/g, "").replace(/'/g, "'\\''")}'`;
+  return `'${String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, "").replace(/'/g, "'\\''")}'`;
 }
 
 /**
@@ -63,9 +68,10 @@ function ytdlpCommand({ url, output, format = "mp4", quality = "best", dir = "~/
   const name = plainDollar(output || "");
   if (!link || !batchOutput(name)) return null;
   const posix = shell === "posix";
-  // En Windows no hay forma segura de escribir "%" (ni "$" ni "`") dentro de la línea:
-  // un enlace que los lleve no se ofrece.
-  if (!posix && /[%$`]/.test(link)) return null;
+  // En Windows no hay forma segura de escribir esos símbolos dentro de la línea: si el
+  // enlace, la ruta o la carpeta llevan alguno, no se ofrece (queda el archivo .bat,
+  // donde sí se pueden escribir, y la lección en Skool).
+  if (!posix && (UNSAFE_IN_DOUBLE_QUOTES.test(link) || UNSAFE_IN_DOUBLE_QUOTES.test(name) || UNSAFE_IN_DOUBLE_QUOTES.test(dir))) return null;
   const quote = posix ? sq : q;
   const args = ytdlpFormatArgs(format, quality).map((a) => (a.startsWith("-") ? a : quote(a)));
   const template = posix ? sq(`${name.replace(/%/g, "%%")}.%(ext)s`) : `${q(name).slice(0, -1)}.%(ext)s"`;

@@ -156,12 +156,18 @@ que tengas derecho a guardar.
 
 ## Instalación (modo desarrollador)
 
-1. Descarga o clona este repositorio.
+1. Descarga el `.zip` de la última versión en
+   [Releases](https://github.com/DiegoPalacios29/downskool/releases/latest) y
+   descomprímelo: queda una carpeta `downskool`. (O clona este repositorio.)
 2. Abre `chrome://extensions` (o `edge://extensions` en Edge) y activa **Modo de desarrollador**.
 3. Pulsa **Cargar descomprimida** (**Cargar desempaquetada** en Edge) y elige la carpeta `downskool`.
 4. Abre (o recarga con F5) la página de un curso en Skool y pulsa el icono de downskool.
 
-Para actualizar: `git pull` en la carpeta y el botón **Recargar** de la extensión.
+Para actualizar: descarga la versión nueva, sustituye la carpeta y pulsa el botón
+**Recargar** de la extensión (si clonaste el repositorio, `git pull` y **Recargar**).
+
+Cada versión publicada lleva en su nota la huella SHA-256 del `.zip`, para comprobar la
+descarga. En Windows (PowerShell): `Get-FileHash downskool-vX.Y.Z.zip -Algorithm SHA256`.
 
 ## Desarrollo
 
@@ -230,7 +236,8 @@ Qué guarda en el navegador, y nada más:
 - La ruta de tu carpeta de Descargas (para reconocer lo ya descargado) y el permiso para
   escribir en las carpetas que elegiste.
 - Mientras el navegador está abierto: la lista de descargas en curso y las direcciones de
-  video vistas en la pestaña de Skool. La lista se borra al terminar o al cerrar su página.
+  video vistas en la pestaña de Skool. La lista se borra al terminar; si cierras su página
+  antes, al cerrar el navegador.
 
 Todo eso se borra al quitar la extensión.
 
@@ -253,12 +260,14 @@ pone quien lo creó, así que se tratan como datos que no son de fiar:
   video). Programas, scripts, accesos directos, SVG, XML y documentos de Office con macros
   (`.docm`, `.xlsm`…) nunca. Los formatos antiguos de Office (`.doc`, `.xls`, `.ppt`) sí se
   guardan; pueden llevar macros, que Office bloquea por defecto en archivos descargados.
-- Solo se piden direcciones `https` de servidores públicos (nada de tu red local).
+- Solo se piden direcciones `https` cuyo servidor tiene un nombre público: no se piden
+  direcciones numéricas, de tu equipo ni con nombres de red local. (No es un cortafuegos:
+  lo que resuelva o redirija el propio navegador queda fuera de su alcance.)
 - Los nombres de archivo y carpeta se limpian, y nada se escribe fuera de la carpeta de
   destino.
 - En el archivo `.bat` de YouTube y en las líneas para copiar y pegar, todo dato del curso
-  va entre comillas, sin los símbolos que una terminal sustituye, y los enlaces se
-  reconstruyen o se descartan.
+  va entre comillas y los enlaces se reconstruyen o se descartan. Si un nombre o un
+  enlace lleva símbolos que una terminal podría interpretar, esa línea no se ofrece.
 - Las páginas de la extensión no cargan código de internet ni muestran HTML de los cursos.
 
 **Código de terceros.** Dos bibliotecas, incluidas en el repositorio y sin cargar nada en
