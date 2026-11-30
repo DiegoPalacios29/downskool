@@ -15,7 +15,7 @@ function cleanTitle(t) {
 
 const prefs = {
   format: "mp4", quality: "best", dest: "", text: true, parallel: 2, index: true, fullText: false,
-  attachments: true, lessonFolders: true, skipExisting: true,
+  attachments: true, lessonFolders: true, skipExisting: true, transcript: false, transcriptFormat: "txt",
 };
 
 async function loadPrefs() {
@@ -33,11 +33,19 @@ async function loadPrefs() {
   $("skip").checked = prefs.skipExisting !== false;
   $("index").checked = prefs.index !== false;
   $("fulltext").checked = prefs.fullText === true;
+  $("transcript").checked = prefs.transcript === true;
+  $("transcript-format").value = ["txt", "md", "srt", "vtt"].includes(prefs.transcriptFormat) ? prefs.transcriptFormat : "txt";
+  syncTranscript();
   syncQuality();
   syncDest();
 }
 
 const savePrefs = () => chrome.storage.local.set({ prefs }).catch(() => {});
+
+// El formato de la transcripción solo se elige si se pide la transcripción.
+function syncTranscript() {
+  $("transcript-row").hidden = !$("transcript").checked;
+}
 
 function syncQuality() {
   // La calidad de imagen no aplica a los formatos de solo audio.
@@ -51,6 +59,16 @@ for (const id of ["format", "quality", "parallel"]) {
     savePrefs();
   });
 }
+
+$("transcript").addEventListener("change", () => {
+  prefs.transcript = $("transcript").checked;
+  syncTranscript();
+  savePrefs();
+});
+$("transcript-format").addEventListener("change", () => {
+  prefs.transcriptFormat = $("transcript-format").value;
+  savePrefs();
+});
 
 // Explica dónde se va a guardar.
 function syncDest() {
@@ -102,7 +120,8 @@ async function startJob(tabId, course, items, extra = {}) {
     tabId, course, items, format: prefs.format, quality: prefs.quality, dest: prefs.dest, text: prefs.text,
     parallel: prefs.parallel, index: prefs.index !== false, fullText: prefs.fullText === true,
     attachments: prefs.attachments !== false, lessonFolders: prefs.lessonFolders !== false,
-    skipExisting: prefs.skipExisting !== false, ...extra,
+    skipExisting: prefs.skipExisting !== false,
+    transcript: prefs.transcript === true, transcriptFormat: prefs.transcriptFormat || "txt", ...extra,
   };
   await chrome.storage.session.set({ [jobId]: job });
   chrome.tabs.create({ url: chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(jobId)}`) });

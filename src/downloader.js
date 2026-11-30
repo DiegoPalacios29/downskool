@@ -271,6 +271,42 @@ async function saveLessonText(item, lesson, base, local, overwrite = false) { //
   return saveBlob([markdown], `${base}.md`, MARKDOWN, { overwrite });
 }
 
+// ---------- transcripción ----------
+
+/**
+ * Guarda como transcripción los subtítulos que trae el video. No se transcribe el
+ * audio: si la lista del video no tiene pistas de subtítulos, no hay transcripción.
+ * @param {string} hlsUrl  lista HLS del video.
+ * @param {string} target  ruta donde guardarla (ver transcriptPath en captions.js).
+ * @param {object} job
+ * @param {string} title  título de la lección (para el formato Markdown).
+ * @returns {Promise<string|null>} ruta guardada, o null si el video no trae subtítulos.
+ */
+async function saveTranscript(hlsUrl, target, job, title) {
+  const master = await fetchWithRetry(hlsUrl, { as: "text" });
+  // Solo la lista con las calidades dice si hay subtítulos.
+  if (!DownskoolHLS.isMaster(master)) return null;
+  const track = DownskoolCaptions.pickTrack(DownskoolHLS.parseSubtitles(master, hlsUrl), navigator.languages || []);
+  if (!track) return null;
+  const list = await fetchWithRetry(track.uri, { as: "text" });
+  let parts;
+  if (/^\uFEFF?WEBVTT/.test(list)) {
+    parts = [list]; // la pista es un único archivo de subtítulos
+  } else {
+    const playlist = DownskoolHLS.parseMedia(list, track.uri);
+    parts = new Array(playlist.segments.length).fill("");
+    const decoder = new TextDecoder();
+    await forEachSegment(playlist, async (chunk, i) => {
+      parts[i] = decoder.decode(chunk);
+    });
+  }
+  const cues = DownskoolCaptions.mergeSegments(parts.map(DownskoolCaptions.parseVtt));
+  const format = DownskoolCaptions.transcriptFormat(job.transcriptFormat);
+  const body = DownskoolCaptions.renderTranscript(cues, format, { title, language: track.name || track.language });
+  if (!body) return null;
+  return saveBlob([body], target, DownskoolCaptions.TRANSCRIPT_FORMATS[format].type);
+}
+
 // ---------- HLS ----------
 
 async function loadMediaPlaylist(url) {
@@ -1026,7 +1062,8 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
   const used = new Set();
   // El video y el texto de la lección no son adjuntos, aunque se llamen igual.
   const ownName = base.slice(cut);
-  const own = ["mp4", "m4a", "mp3", "wav", "ts", "md"].map((ext) => `${ownName}.${ext}`.toLowerCase());
+  const own = ["mp4", "m4a", "mp3", "wav", "ts", "md", "srt", "vtt"].map((ext) => `${ownName}.${ext}`.toLowerCase())
+    .concat(["txt", "md"].map((ext) => `${ownName} - transcripción.${ext}`.toLowerCase()));
   // Al reintentar: lo que el intento anterior ya guardó, reconocido por su recurso
   // (no por su nombre, que puede parecerse al de otro) y con la ruta real donde quedó.
   const left = [...prior];
@@ -1432,6 +1469,11 @@ async function existingFiles(base) {
     const file = await existingFile(`${base}.${ext}`);
     if (file) found.push(file);
   }
+  // Y su transcripción, en el formato que fuera.
+  for (const format of Object.keys(DownskoolCaptions.TRANSCRIPT_FORMATS)) {
+    const file = await existingFile(DownskoolCaptions.transcriptPath(base, format));
+    if (file) found.push(file);
+  }
   return found;
 }
 
@@ -1450,7 +1492,7 @@ async function existingAttachments(base) {
     // El video y el texto de la lección, también con el nombre simplificado que se
     // usa cuando el sistema no admite el original.
     const owners = [...new Set([own, ...asciiFallbacks(base).map((path) => path.split("/").pop())])];
-    const mine = (name) => owners.some((owner) => name.startsWith(`${owner}.`) || name.startsWith(`${owner} (`));
+    const mine = (name) => owners.some((owner) => name.startsWith(`${owner}.`) || name.startsWith(`${owner} (`) || name.startsWith(`${owner} - transcripción`));
     for await (const [name, handle] of dir.entries()) {
       if (handle.kind !== "file" || mine(name) || /^imagen \d+( \(\d+\))?\./.test(name)) continue;
       // Ni archivos del sistema (.DS_Store, desktop.ini) ni nada que downskool no guardaría.
@@ -1611,6 +1653,7 @@ async function main() {
   if (!job) throw new Error("No se encontró la lista de descargas. Vuelve a intentarlo desde el panel.");
   job.format = FORMAT_LABEL[job.format] ? job.format : "mp4";
   job.quality = job.quality || "best";
+  job.transcriptFormat = DownskoolCaptions.transcriptFormat(job.transcriptFormat);
   // Otra pestaña solo sirve si cada lección lleva la dirección de su curso.
   if (job.courses || (job.items || []).every((item) => !item.lessonId || lessonCourseUrl(job, item))) {
     job.tabId = await skoolTab(job.tabId);
@@ -1641,6 +1684,7 @@ async function main() {
     (job.text ? " · Con el texto de cada lección" : "") +
     (job.attachments ? " · Con adjuntos" : "") +
     (makesIndex && job.index ? " · Con índice" : "") +
+    (job.transcript ? ` · Con transcripción (.${job.transcriptFormat})` : "") +
     (job.skipExisting ? " · Saltando lo ya descargado" : "") +
     (parallel > 1 ? ` · ${parallel} a la vez` : "");
   document.title = `downskool · ${$("name").textContent}`;
@@ -1691,11 +1735,14 @@ async function main() {
 
   // ok: lecciones con algo nuevo guardado; kept: las que ya estaban descargadas.
   // unread: el video ya estaba, pero no se pudo abrir la lección para su texto y adjuntos.
-  const stats = { ok: 0, kept: 0, failed: 0, empty: 0, cancelled: 0, missed: 0, unread: 0 };
+  // transcripts: transcripciones guardadas; noSubtitles: videos sin subtítulos (no hay
+  // de dónde sacarla); transcriptFailed: las que fallaron al bajarse.
+  const stats = { ok: 0, kept: 0, failed: 0, empty: 0, cancelled: 0, missed: 0, unread: 0, transcripts: 0, noSubtitles: 0, transcriptFailed: 0 };
   // Qué pasó con cada elemento, para el índice del curso y para reintentar.
   // reviewed: se abrió la lección y se miraron su texto y sus adjuntos (si se pedían).
   const results = job.items.map(() => ({
-    state: "cancelled", files: [], attachments: [], saved: [], missed: 0, unread: false, reviewed: false, note: "", link: "", error: "", text: null,
+    state: "cancelled", files: [], attachments: [], saved: [], missed: 0, unread: false, reviewed: false, transcriptFailed: false,
+    note: "", link: "", error: "", text: null,
   }));
   const external = [];
   // Posición de cada lección en la descarga original (al reintentar, la que tenía).
@@ -1722,7 +1769,8 @@ async function main() {
     // Al reintentar: lo que el intento anterior sí guardó de esta lección (rutas
     // reales). No se vuelve a bajar, aunque no se esté saltando lo ya descargado.
     const prior = item.prior || { files: [], saved: [] };
-    const priorText = prior.files.find((file) => /\.md$/i.test(file));
+    // (El .md de la transcripción no es el texto de la lección.)
+    const priorText = prior.files.find((file) => /\.md$/i.test(file) && !/ - transcripción\.md$/i.test(file));
     const notes = []; // lo guardado además del video; se añade al estado de la fila
     const extra = () => (notes.length ? ` · ${notes.join(" · ")}` : "");
     try {
@@ -1748,7 +1796,7 @@ async function main() {
       show("buscando video…", "muted");
       let lesson = null, lessonError = null;
       // Si ya está y no hay que guardar nada más de la lección, ni siquiera se abre.
-      if (item.lessonId && (!have || job.text || job.attachments)) {
+      if (item.lessonId && (!have || job.text || job.attachments || job.transcript)) {
         try {
           lesson = await fetchLesson(job, item);
         } catch (err) {
@@ -1758,8 +1806,8 @@ async function main() {
       await checkpoint();
       if (lesson) result.text = lesson.text || null;
       // No se pudo abrir la lección y había que guardar su texto o sus adjuntos.
-      const unread = !!lessonError && !!(job.text || job.attachments);
-      const pending = [job.text && "el texto", job.attachments && "los adjuntos"].filter(Boolean).join(" ni ");
+      const unread = !!lessonError && !!(job.text || job.attachments || job.transcript);
+      const pending = [job.text && "el texto", job.attachments && "los adjuntos", job.transcript && "la transcripción"].filter(Boolean).join(" ni ");
       if (have && unread) {
         // El video está, pero lo demás quedó sin revisar: no es un "ya estaba" limpio.
         result.files.unshift(have);
@@ -1774,6 +1822,44 @@ async function main() {
       // Adjuntos e imágenes primero: el texto enlaza los que se hayan guardado.
       let local;
       let fresh = false; // ¿se guardó algo que no estuviera ya?
+
+      // Transcripción: los subtítulos que trae el video (`hls` es su lista, o "" si el
+      // video no es de ese tipo). Se guarda antes de bajar el video: son pocas
+      // peticiones, y el enlace del video puede caducar durante una descarga larga.
+      const transcribe = async (hls) => {
+        if (!job.transcript) return;
+        const target = DownskoolCaptions.transcriptPath(base, job.transcriptFormat);
+        const ending = target.slice(base.length).toLowerCase();
+        try {
+          // La que guardó el intento anterior (al reintentar) o la que ya estuviera.
+          const before = prior.files.find((file) => file.toLowerCase().endsWith(ending));
+          const had = (before && (await existingFile(before))) || (skip ? await existingFile(target) : null);
+          if (had) {
+            result.files.push(had);
+            notes.push("transcripción que ya estaba");
+            return;
+          }
+          const saved = hls ? await saveTranscript(hls, target, job, item.title) : null;
+          if (saved) {
+            result.files.push(saved);
+            fresh = true;
+            stats.transcripts++;
+            notes.push("transcripción guardada");
+          } else {
+            stats.noSubtitles++;
+            notes.push("sin subtítulos (no hay transcripción)");
+          }
+        } catch (err) {
+          if (err.cancelled) throw err;
+          result.transcriptFailed = true;
+          stats.transcriptFailed++;
+          notes.push(`no se pudo guardar la transcripción (${err.message})`);
+        }
+      };
+      // La lista HLS del video cuando no hace falta resolver la fuente (el video ya está).
+      const hlsOf = () => (item.kind === "url"
+        ? (item.type === "hls" ? item.url : "")
+        : (lesson && (lesson.urls || []).find((u) => /\.m3u8/i.test(u))) || "");
       if (job.attachments && lesson) {
         show("bajando adjuntos…", "muted");
         const extras = await saveExtras(job, item, lesson, base, result, skip, prior.saved);
@@ -1811,6 +1897,7 @@ async function main() {
       }
       if (unread && job.attachments) notes.push("no se pudieron revisar los adjuntos");
       result.reviewed = !unread;
+      if (have) await transcribe(hlsOf());
       if (have) {
         // El video ya estaba: no se vuelve a bajar. (Sin convertir puede ser dos
         // archivos, video y audio: el índice conserva los dos.)
@@ -1847,6 +1934,7 @@ async function main() {
         }
         return;
       }
+      await transcribe(src.type === "hls" ? src.url : "");
       show("descargando…", "muted");
       const { note, files } = await processItem(src, base, job, (p, text) => {
         progress[i] = Math.min(1, p);
@@ -1970,10 +2058,13 @@ async function main() {
   if (stats.cancelled) parts.push(`${stats.cancelled} cancelado(s)`);
   if (stats.missed) parts.push(`${stats.missed} adjunto(s) sin descargar (revisa la lista)`);
   if (stats.unread) parts.push(`${stats.unread} sin revisar su texto o sus adjuntos (revisa la lista)`);
+  if (stats.transcripts) parts.push(`${stats.transcripts} transcripción(es) guardada(s)`);
+  if (stats.noSubtitles) parts.push(`${stats.noSubtitles} video(s) sin subtítulos (sin transcripción)`);
+  if (stats.transcriptFailed) parts.push(`${stats.transcriptFailed} transcripción(es) con error (revisa la lista)`);
   const skipped = job.skipped || [];
   if (skipped.length) parts.push(`${skipped.length} curso(s) sin descargar: ${skipped.map((c) => `${c.title} (${c.error})`).join("; ")}`);
   parts.push(...docNotes);
-  const allGood = stats.failed === 0 && stats.missed === 0 && stats.unread === 0 && !skipped.length &&
+  const allGood = stats.failed === 0 && stats.missed === 0 && stats.unread === 0 && stats.transcriptFailed === 0 && !skipped.length &&
     external.every((x) => !x.reason) && docNotes.every((note) => !/^no se pud/.test(note));
   status(`${cancelled() ? "Cancelado: " : allGood ? "¡Listo! " : "Terminado: "}${parts.join(" · ")}.`);
   if (allExternal.length) await renderYtDlp(allExternal, job, bats);
@@ -1982,7 +2073,7 @@ async function main() {
   // Reintentar solo lo que falló, se canceló o se quedó sin algún adjunto o sin revisar.
   const again = new Set(job.items.map((_, i) => i).filter((i) => {
     const r = results[i];
-    return r.state === "failed" || r.state === "cancelled" || (r.state === "external" && r.error) || r.missed > 0 || r.unread;
+    return r.state === "failed" || r.state === "cancelled" || (r.state === "external" && r.error) || r.missed > 0 || r.unread || r.transcriptFailed;
   }));
   if (again.size) {
     $("retry").textContent = `Reintentar lo que falló (${again.size})`;

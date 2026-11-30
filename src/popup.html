@@ -49,6 +49,15 @@
     <label class="check" title="Al repetir una descarga, no vuelve a bajar los videos y adjuntos que ya están en la carpeta"><input type="checkbox" id="skip" checked /> Saltar lo que ya está descargado</label>
     <label class="check"><input type="checkbox" id="index" checked /> Crear el índice del curso</label>
     <label class="check" title="Un solo archivo con el texto de todas las lecciones, para leerlo de corrido"><input type="checkbox" id="fulltext" /> Juntar todo el texto en un documento</label>
+    <label class="check" title="Los subtítulos del video, como texto. Solo si el video los trae: downskool no transcribe el audio"><input type="checkbox" id="transcript" /> Guardar la transcripción (si el video trae subtítulos)</label>
+    <label class="field" id="transcript-row" hidden>Formato de la transcripción
+      <select id="transcript-format">
+        <option value="txt">Texto (.txt)</option>
+        <option value="md">Markdown (.md)</option>
+        <option value="srt">Subtítulos (.srt)</option>
+        <option value="vtt">Subtítulos (.vtt)</option>
+      </select>
+    </label>
   </section>
 
   <section id="course" hidden>

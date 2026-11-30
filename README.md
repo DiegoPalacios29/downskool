@@ -40,6 +40,13 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   carpeta elegida conserva los enlaces a lo que ya estaba descargado).
 - **Todo el texto en un documento:** opcional; `00 - Texto completo.md` reúne el texto de
   todas las lecciones del curso, también de las que no descargues en esa ocasión.
+- **Transcripción (opcional):** marca *Guardar la transcripción* y elige el formato:
+  texto (`.txt`), Markdown (`.md`) o subtítulos (`.srt`, `.vtt`). downskool guarda los
+  subtítulos que trae el propio video: si el video no tiene subtítulos, no hay
+  transcripción (no se transcribe el audio). El texto queda como
+  `<Lección> - transcripción.txt` y los subtítulos con el mismo nombre que el video, para
+  que el reproductor los cargue solo. Funciona con el video propio de Skool; los de
+  YouTube, Vimeo, Loom o Wistia no la traen por esta vía.
 - **Guardar en:** una subcarpeta de Descargas (escribe su nombre, p. ej. `Cursos`) o
   cualquier otra carpeta del disco (pega su ruta, p. ej.
   `C:\Users\tú\Documents\Cursos`). Ver [Carpeta de destino](#carpeta-de-destino).
@@ -165,6 +172,7 @@ Estructura:
 - `src/convert.mjs`: conversión de formatos y unión de video + audio con mediabunny.
 - `src/hls.js`: lector de listas HLS (master y media, fMP4, rangos de bytes, calidad).
 - `src/ytdlp.js`: comandos de yt-dlp.
+- `src/captions.js`: transcripción a partir de los subtítulos del video (WebVTT).
 - `src/vendor/`: librerías incluidas (ver [su README](src/vendor/README.md)).
 
 ### Cómo encuentra los videos
