@@ -1,7 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const {
-  urlExtension, looksLikeFile, isPage, asciiName, cleanFileName, attachmentName, isSafeName, imageName, uniqueName,
+  urlExtension, looksLikeFile, isPage, asciiName, cleanFileName, attachmentName, isSafeName, hasKnownType, isJunk,
+  imageName, uniqueName,
 } = require("../src/attachments.js");
 const { resourceList, parseResources, imageUrls, lessonMarkdown } = require("../src/lessontext.js");
 
@@ -74,6 +75,19 @@ test("solo se guardan solos los tipos permitidos", () => {
   assert.equal(isSafeName(attachmentName({ title: "Manual" }, "https://x.com/f/abc.exe", 1)), false);
   assert.equal(isSafeName(attachmentName({ title: "Manual.pdf" }, "https://x.com/f/abc.exe", 1)), false);
   assert.equal(isSafeName(attachmentName({ title: "Manual", fileName: "manual.pdf" }, "https://x.com/f/abc", 1)), true);
+});
+
+test("un nombre sin tipo conocido puede llevar además la extensión del servidor", () => {
+  for (const known of ["Manual.pdf", "flujo.JSON", "captura.png", "backup.tar.7z"]) assert.equal(hasKnownType(known), true, known);
+  // "Guía v2.5" se guarda como "Guía v2.5.pdf": al buscarlo vale cualquier extensión.
+  for (const open of ["Guía v2.5", "Plantilla v2.0", "notas", "raro.xyz", ""]) assert.equal(hasKnownType(open), false, open);
+});
+
+test("archivos del sistema que no son adjuntos", () => {
+  for (const junk of [".DS_Store", "._Manual.pdf", "desktop.ini", "Thumbs.db", "video.mp4.crswap", "a.crdownload", "x.tmp"]) {
+    assert.equal(isJunk(junk), true, junk);
+  }
+  for (const real of ["Manual.pdf", "notas", "Plantilla v2.0", "imagen 1.png"]) assert.equal(isJunk(real), false, real);
 });
 
 test("el nombre simplificado conserva la extensión", () => {

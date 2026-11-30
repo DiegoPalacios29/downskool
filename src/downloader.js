@@ -6,6 +6,7 @@
 // archivos adjuntos y las imágenes del texto; cada lección puede ir en su carpeta.
 // Lo que el navegador no puede bajar (YouTube) se junta en comandos de yt-dlp.
 // Se bajan varias lecciones a la vez, y la cola se puede pausar o cancelar.
+// Si se pidió, lo que ya está descargado no se vuelve a bajar.
 
 const $ = (id) => document.getElementById(id);
 const status = (t) => ($("status").textContent = t);
@@ -207,10 +208,17 @@ async function fromLink(link, job) {
   throw new Error(`fuente no soportada en el navegador: ${new URL(link).hostname}`);
 }
 
+// Dirección del curso de una lección: la suya o la del mapa del curso. Con ella la
+// pestaña de Skool puede pedir la lección aunque tenga abierta otra página.
+function lessonCourseUrl(job, item) {
+  const outline = job.outlines && job.outlines[item.course || job.course || ""];
+  return item.courseUrl || (outline && outline.url) || undefined;
+}
+
 // Pide a la pestaña de Skool los datos frescos de una lección: video y texto.
 async function fetchLesson(job, item) {
   const res = await chrome.tabs.sendMessage(job.tabId, {
-    type: "resolve-lesson", lessonId: item.lessonId, courseUrl: item.courseUrl,
+    type: "resolve-lesson", lessonId: item.lessonId, courseUrl: lessonCourseUrl(job, item),
   }).catch(() => ({ ok: false, error: "la pestaña de Skool se cerró o se recargó; vuelve a abrir el curso e inténtalo de nuevo" }));
   if (!res.ok) throw new Error(res.error);
   return res;
@@ -252,10 +260,12 @@ async function resolveSource(job, item, lesson, lessonError) {
 // Guarda el texto de la lección junto al video. Devuelve la ruta del archivo, o
 // null si la lección no tiene texto. `local` son los enlaces a los adjuntos e
 // imágenes que se guardaron junto a ella (ver saveExtras).
-async function saveLessonText(item, lesson, base, local) {
+// Con `overwrite` reemplaza el .md que hubiera (al saltar lo ya descargado, para
+// no acumular "texto (1).md" y para que enlace los adjuntos que se bajen ahora).
+async function saveLessonText(item, lesson, base, local, overwrite = false) { // base: ruta del .md, sin la extensión
   const markdown = DownskoolText.lessonMarkdown({ title: item.title, ...(lesson.text || {}) }, local);
   if (!markdown) return null;
-  return saveBlob([markdown], `${base}.md`, MARKDOWN);
+  return saveBlob([markdown], `${base}.md`, MARKDOWN, { overwrite });
 }
 
 // ---------- HLS ----------
@@ -370,6 +380,78 @@ function asciiFallbacks(relative) {
 
 const saved = []; // { id, relative } de lo descargado en este trabajo
 
+// Toda consulta al historial de descargas pasa por aquí, para saber cuándo fue la
+// última (ver historyChecked). Se anota también para la próxima página de descargas.
+const previousSearch = chrome.storage.session.get("downloadsSearchedAt")
+  .then((stored) => Number(stored && stored.downloadsSearchedAt) || 0, () => 0);
+let lastSearchAt = 0;
+let lastSearchNoted = 0;
+function searchDownloads(query) {
+  lastSearchAt = Date.now();
+  if (lastSearchAt - lastSearchNoted > 1500) {
+    lastSearchNoted = lastSearchAt;
+    chrome.storage.session.set({ downloadsSearchedAt: lastSearchAt }).catch(() => {});
+  }
+  return chrome.downloads.search(query);
+}
+
+// Ruta completa de la carpeta de Descargas del navegador. No se puede preguntar:
+// se aprende de cada descarga que termina y se recuerda para la próxima vez.
+let downloadsRootValue;      // undefined: aún no se ha mirado; null: no se sabe
+let downloadsRootLookup = null;
+
+function learnDownloadsRoot(fullPath, relative) {
+  const dir = DownskoolYtDlp.downloadsDirFrom(fullPath, relative);
+  if (!dir || dir === downloadsRootValue) return;
+  downloadsRootValue = dir;
+  chrome.storage.local.set({ downloadsRoot: dir }).catch(() => {});
+}
+
+// Baja un archivo de prueba diminuto para ver dónde lo deja el navegador, y lo borra.
+async function probeDownloadsRoot() {
+  const name = "downskool - comprobando la carpeta.txt";
+  const url = URL.createObjectURL(new Blob(["downskool"], { type: "text/plain" }));
+  let id;
+  try {
+    id = await chrome.downloads.download({ url, filename: name, conflictAction: "uniquify" });
+    activeDownloads.add(id); // para que "Cancelar" también la corte
+    await waitForDownload(id);
+    const [item] = await searchDownloads({ id });
+    return DownskoolYtDlp.downloadsDirFrom(item && item.filename, name);
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+    if (id !== undefined) {
+      await chrome.downloads.removeFile(id).catch(() => {});
+      await chrome.downloads.erase({ id }).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Carpeta de Descargas del navegador, o null si no se sabe.
+ * @param {{ probe?: boolean }} [options]  probe: si no se sabe, averiguarlo con un
+ *   archivo de prueba (solo hace falta para reconocer lo ya descargado).
+ */
+async function downloadsRoot({ probe = true } = {}) {
+  if (downloadsRootValue) return downloadsRootValue;
+  if (downloadsRootValue === undefined) {
+    const stored = await chrome.storage.local.get("downloadsRoot").catch(() => ({}));
+    if (!downloadsRootValue) downloadsRootValue = (stored && stored.downloadsRoot) || null;
+    if (downloadsRootValue) return downloadsRootValue;
+  }
+  if (!probe) return null;
+  downloadsRootLookup ||= probeDownloadsRoot().then((dir) => {
+    if (dir && !downloadsRootValue) {
+      downloadsRootValue = dir;
+      chrome.storage.local.set({ downloadsRoot: dir }).catch(() => {});
+    }
+  });
+  await downloadsRootLookup;
+  return downloadsRootValue || null;
+}
+
 // ---------- carpeta elegida (fuera de Descargas) ----------
 // chrome.downloads solo guarda dentro de Descargas. Para otra carpeta, la persona
 // la elige una vez en el selector de Chrome y se escribe en ella con ese permiso.
@@ -465,6 +547,9 @@ async function openDestination(dest) {
 // no deben ver los dos que "no existe" y acabar escribiendo en el mismo.
 // Con `overwrite` se reutiliza el archivo si ya existe (índice del curso).
 // Devuelve también `path`, la ruta real del archivo dentro de la carpeta elegida.
+// Archivos que esta página está escribiendo ahora mismo (rutas en la carpeta elegida).
+const openTargets = new Set();
+
 let creating = Promise.resolve();
 function createFile(relative, overwrite = false) {
   const result = creating.then(() => createFileNow(relative, overwrite));
@@ -477,7 +562,13 @@ async function createFileNow(relative, overwrite) {
   const name = parts.pop();
   let dir = destDir;
   for (const part of parts) dir = await dir.getDirectoryHandle(part, { create: true });
-  const found = (candidate, file) => ({ dir, name: candidate, file, path: [...parts, candidate].join("/") });
+  // El archivo queda anotado como "en uso" aquí, dentro de la creación de uno en uno:
+  // así otra descarga no lo toma por un resto vacío mientras aún no se ha escrito.
+  const found = (candidate, file) => {
+    const path = [...parts, candidate].join("/");
+    openTargets.add(path);
+    return { dir, name: candidate, file, path };
+  };
   if (overwrite) {
     const existed = await dir.getFileHandle(name).then(() => true, () => false);
     return { ...found(name, await dir.getFileHandle(name, { create: true })), existed };
@@ -486,11 +577,15 @@ async function createFileNow(relative, overwrite) {
   const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
   for (let n = 0; ; n++) {
     const candidate = n ? `${stem} (${n})${ext}` : name;
-    const exists = await dir.getFileHandle(candidate).then(() => true, (err) => {
-      if (err.name === "NotFoundError") return false;
+    const existing = await dir.getFileHandle(candidate).catch((err) => {
+      if (err.name === "NotFoundError") return null;
       throw err;
     });
-    if (!exists) return found(candidate, await dir.getFileHandle(candidate, { create: true }));
+    if (!existing) return found(candidate, await dir.getFileHandle(candidate, { create: true }));
+    // Un archivo vacío que nadie está escribiendo es el resto de una descarga que
+    // se cortó (se cerró la pestaña): se aprovecha en vez de crear "nombre (1)".
+    const path = [...parts, candidate].join("/");
+    if (!openTargets.has(path) && (await existing.getFile()).size === 0) return found(candidate, existing);
   }
 }
 
@@ -541,13 +636,17 @@ async function openSink(relative, type, { overwrite = false } = {}) {
     }
     writable = await target.file.createWritable();
   } catch (err) {
+    // Primero se quita el archivo y después deja de estar "en uso": así nadie lo
+    // toma por un resto vacío justo antes de que desaparezca.
     if (target && !target.existed) await target.dir.removeEntry(target.name).catch(() => {});
+    if (target) openTargets.delete(target.path);
     throw failure(err);
   }
   const discard = async () => {
     await writable.abort().catch(() => {});
     // No dejar un archivo vacío (si se reemplazaba uno que ya existía, se conserva).
     if (!target.existed) await target.dir.removeEntry(target.name).catch(() => {});
+    openTargets.delete(target.path);
   };
   return {
     write: async (data) => {
@@ -564,6 +663,7 @@ async function openSink(relative, type, { overwrite = false } = {}) {
         await discard();
         throw failure(err);
       }
+      openTargets.delete(target.path);
       return target.path;
     },
     abort: discard,
@@ -700,8 +800,9 @@ async function startDownload(url, filename, conflictAction = "uniquify") {
 async function savedPath(id) {
   const entry = saved.find((x) => x.id === id);
   const relative = entry ? entry.relative : "";
-  const [item] = await chrome.downloads.search({ id }).catch(() => []);
+  const [item] = await searchDownloads({ id }).catch(() => []);
   const name = item && item.filename ? item.filename.split(/[\\/]/).pop() : "";
+  if (entry && name) learnDownloadsRoot(item.filename, relative);
   return name ? [...relative.split("/").slice(0, -1), name].join("/") : relative;
 }
 
@@ -731,7 +832,7 @@ function waitForDownload(id) {
     };
     chrome.downloads.onChanged.addListener(listener);
     // Un archivo pequeño puede terminar antes de empezar a escuchar: mirar el estado actual.
-    chrome.downloads.search({ id })
+    searchDownloads({ id })
       .then(([item]) => item && settle(item.state, item.error))
       .catch(() => {});
   });
@@ -830,12 +931,15 @@ async function processItem(src, base, job, onProgress) {
  *   el tipo de contenido; null si con ese tipo no se debe guardar.
  * @param {{ fallback?: boolean }} [options]  fallback: si la extensión no puede leer
  *   el archivo, dejar que lo baje el navegador (acaba en Descargas).
- * @returns {Promise<{ path?: string, linked?: boolean, skipped?: string }>}
+ *   `existing(relative)`: al saltar lo ya descargado, dice si ese archivo ya quedó
+ *   en Descargas la otra vez (solo se consulta cuando acabaría ahí).
+ * @returns {Promise<{ path?: string, linked?: boolean, skipped?: string, kept?: boolean }>}
+ *   kept: no se bajó porque ya estaba en Descargas.
  *   path: ruta guardada; linked: false si quedó en Descargas habiendo carpeta
  *   elegida; skipped: "page" (era una página web), "type" (tipo no permitido) o
  *   "blocked" (no se pudo leer y no había alternativa).
  */
-async function saveUrl(url, placeFor, { fallback = true } = {}) {
+async function saveUrl(url, placeFor, { fallback = true, existing = null } = {}) {
   await checkpoint();
   let res = null;
   try {
@@ -876,9 +980,12 @@ async function saveUrl(url, placeFor, { fallback = true } = {}) {
   const relative = placeFor("");
   if (!relative) return { skipped: "type" };
   if (!fallback) return { skipped: "blocked" };
+  // ¿Ya quedó ahí, en Descargas, de una descarga anterior?
+  const have = existing ? await existing(relative) : null;
+  if (have) return { path: have, linked: !destDir, kept: true };
   const id = await startDownload(url, relative);
   await waitForDownload(id);
-  const [item] = await chrome.downloads.search({ id }).catch(() => []);
+  const [item] = await searchDownloads({ id }).catch(() => []);
   if (item && DownskoolAttachments.isPage(item.mime, relative)) {
     // Era una página web, no el archivo: no se conserva.
     await chrome.downloads.removeFile(id).catch(() => {});
@@ -896,11 +1003,16 @@ async function saveUrl(url, placeFor, { fallback = true } = {}) {
  * pide a la pestaña de Skool.
  * @param {object} result  resultado de la lección: en result.attachments se anota
  *   cada adjunto en cuanto se guarda (así no se pierde si luego se cancela).
- * @returns {Promise<{ local: { files: object, images: object }, saved: number, elsewhere: number, missed: string[] }>}
+ * @param {boolean} skip  no volver a bajar lo que ya esté de una descarga anterior.
+ * @param {{ key: string, path: string, downloads: boolean }[]} [prior]  al reintentar:
+ *   adjuntos e imágenes que guardó el intento anterior de esta lección, cada uno con
+ *   su recurso (key), su ruta real y si quedó en Descargas. Tampoco se vuelven a bajar.
+ * @returns {Promise<{ local: { files: object, images: object }, saved: number, kept: number, elsewhere: number, missed: string[] }>}
  *   local: enlaces para el texto; saved: adjuntos guardados junto a la lección;
+ *   kept: los que ya estaban (con job.skipExisting no se vuelven a bajar);
  *   elsewhere: los que quedaron en Descargas; missed: los que no se bajaron, con su motivo.
  */
-async function saveExtras(job, item, lesson, base, result) {
+async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
   const text = lesson.text || {};
   const cut = base.lastIndexOf("/") + 1;
   // Con una carpeta por lección, el adjunto va dentro con su nombre; si no, junto
@@ -909,13 +1021,83 @@ async function saveExtras(job, item, lesson, base, result) {
   const place = (name) => (inFolder ? base.slice(0, cut) + name : `${base} - ${name}`);
   const href = (path) => DownskoolIndex.linkTarget(path.split("/").pop());
   const used = new Set();
-  const out = { local: { files: {}, images: {} }, saved: 0, elsewhere: 0, missed: [] };
+  // El video y el texto de la lección no son adjuntos, aunque se llamen igual.
+  const ownName = base.slice(cut);
+  const own = ["mp4", "m4a", "mp3", "wav", "ts", "md"].map((ext) => `${ownName}.${ext}`.toLowerCase());
+  // Al reintentar: lo que el intento anterior ya guardó, reconocido por su recurso
+  // (no por su nombre, que puede parecerse al de otro) y con la ruta real donde quedó.
+  const left = [...prior];
+  // ¿Ya está ese adjunto? Si el nombre no acaba en un tipo conocido, vale el
+  // archivo que lleve además la extensión que dio el servidor.
+  const lookup = async (relative, inDownloads) => {
+    // No cuentan los nombres ya usados, los de la propia lección ni los archivos que el
+    // intento anterior guardó para otro recurso (aún por reconocer, en `left`).
+    const others = left.filter((entry) => !!entry.downloads === !!inDownloads).map((entry) => entry.path.split("/").pop().toLowerCase());
+    const options = { taken: new Set([...used, ...own, ...others].map((name) => name.normalize("NFC"))), ...(inDownloads ? { inDownloads: true } : {}) };
+    const file = relative.split("/").pop();
+    const known = DownskoolAttachments.hasKnownType(file);
+    const hit = await existingFile(relative, { ...options, anyExtension: !known });
+    if (hit) return hit;
+    // Un título que parece llevar extensión ("Guía Claude.ai") se guardó con la del servidor detrás.
+    if (known) return existingFile(relative, { ...options, anyExtension: true });
+    // Otro adjunto con el mismo título ya ocupó ese nombre: este se guardó como "título (2).ext".
+    const lower = file.toLowerCase().normalize("NFC");
+    const sameTitle = [...used].map((name) => name.normalize("NFC"))
+      .some((name) => name === lower || (name.startsWith(`${lower}.`) && /^\.[a-z0-9]{1,12}$/.test(name.slice(lower.length))));
+    for (let n = 2; sameTitle && n <= used.size + 1; n++) {
+      const numbered = await existingFile(`${relative} (${n})`, { ...options, anyExtension: true });
+      if (numbered) return numbered;
+    }
+    return null;
+  };
+  // Si varias anotaciones son del mismo recurso, vale la primera cuyo archivo siga ahí.
+  const before = async (key) => {
+    for (let at = left.findIndex((entry) => entry.key === key); at >= 0; at = left.findIndex((entry) => entry.key === key)) {
+      const [entry] = left.splice(at, 1);
+      const path = await existingFile(entry.path, entry.downloads ? { inDownloads: true } : {});
+      if (path) return { path, downloads: !!entry.downloads };
+    }
+    return null;
+  };
+  // Anota lo guardado (o lo que ya estaba) de cada recurso, por si hay que reintentar.
+  const keep = (key, path, downloads) => result.saved.push({ key, path, downloads: !!downloads });
+  const out = { local: { files: {}, images: {} }, saved: 0, kept: 0, elsewhere: 0, missed: [] };
 
   const resources = DownskoolText.resourceList(text.resources);
   for (const [i, resource] of resources.entries()) {
     await checkpoint();
     const label = resource.title || `adjunto ${i + 1}`;
+    const key = resource.fileId ? `file:${resource.fileId}` : resource.url ? `url:${resource.url}` : `n:${i}`;
     try {
+      // ¿Lo guardó ya el intento anterior? (al reintentar)
+      const was = left.length ? await before(key) : null;
+      if (was) {
+        used.add(was.path.split("/").pop().toLowerCase());
+        keep(key, was.path, was.downloads);
+        if (was.downloads) {
+          out.elsewhere++;
+        } else {
+          result.attachments.push(was.path);
+          out.local.files[i] = href(was.path);
+          out.kept++;
+        }
+        continue;
+      }
+      // ¿Ya está de una descarga anterior? Se busca con el nombre que tendría; si aún
+      // no se sabe su extensión (la da el servidor), vale el archivo que la tenga.
+      if (skip && (resource.fileId || (resource.url && DownskoolAttachments.looksLikeFile(resource.url)))) {
+        const guess = DownskoolAttachments.attachmentName(resource, resource.url || "", i + 1);
+        const expected = DownskoolAttachments.uniqueName(guess, used, { reserve: false });
+        const have = await lookup(place(expected));
+        if (have && DownskoolAttachments.isSafeName(have.split("/").pop())) {
+          used.add(have.split("/").pop().toLowerCase());
+          keep(key, have, false);
+          result.attachments.push(have);
+          out.local.files[i] = href(have);
+          out.kept++;
+          continue;
+        }
+      }
       let url = resource.url && DownskoolAttachments.looksLikeFile(resource.url) ? resource.url : "";
       if (!url && resource.fileId) {
         const got = await chrome.tabs.sendMessage(job.tabId, { type: "file-url", fileId: resource.fileId }).catch(() => null);
@@ -935,7 +1117,9 @@ async function saveExtras(job, item, lesson, base, result) {
         // cualquiera de los nombres alternativos que se usarían si el sistema lo rechaza.
         const safe = [relative, ...asciiFallbacks(relative)].every((path) => DownskoolAttachments.isSafeName(path.split("/").pop()));
         return safe ? relative : null;
-      });
+        // Con carpeta elegida, un archivo cuyo servidor no deja guardarlo en ella acaba
+        // en Descargas: si ya quedó ahí la otra vez, tampoco se vuelve a bajar.
+      }, { existing: skip && destDir ? (relative) => lookup(relative, true) : null });
       if (got.skipped === "type") throw new Error("no es un tipo de archivo que se baje solo: descárgalo tú desde Skool si confías en él");
       if (got.skipped === "page") {
         // El enlace abre una página, no el archivo: se queda como enlace (si era un
@@ -944,7 +1128,10 @@ async function saveExtras(job, item, lesson, base, result) {
         continue;
       }
       used.add(got.path.split("/").pop().toLowerCase()); // el nombre queda ocupado solo si se guardó
-      if (got.linked) {
+      keep(key, got.path, got.kept || !got.linked);
+      if (got.kept) {
+        out.elsewhere++;
+      } else if (got.linked) {
         result.attachments.push(got.path);
         out.local.files[i] = href(got.path);
         out.saved++;
@@ -962,10 +1149,22 @@ async function saveExtras(job, item, lesson, base, result) {
     await checkpoint();
     try {
       const name = DownskoolAttachments.uniqueName(DownskoolAttachments.imageName(src, i + 1), used, { reserve: false });
+      const key = `img:${src}`;
+      const was = left.length ? await before(key) : null;
+      const have = was ? was.path : skip ? await existingFile(place(name)) : null;
+      if (have) {
+        used.add(have.split("/").pop().toLowerCase());
+        keep(key, have, false);
+        out.local.images[src] = href(have);
+        continue;
+      }
       // Solo imágenes de mapa de bits (un SVG puede llevar código).
       const got = await saveUrl(src, (type) => (/^\s*image\/(?!svg)/i.test(type) ? place(name) : null), { fallback: false });
       if (got.path) used.add(got.path.split("/").pop().toLowerCase());
-      if (got.linked) out.local.images[src] = href(got.path);
+      if (got.linked) {
+        keep(key, got.path, false);
+        out.local.images[src] = href(got.path);
+      }
     } catch (err) {
       if (err.cancelled) throw err;
     }
@@ -978,11 +1177,11 @@ async function saveExtras(job, item, lesson, base, result) {
 async function downloadsDir() {
   if (destDir) return destPath;
   for (const { id, relative } of [...saved].reverse()) {
-    const [item] = await chrome.downloads.search({ id }).catch(() => []);
+    const [item] = await searchDownloads({ id }).catch(() => []);
     const dir = item && DownskoolYtDlp.downloadsDirFrom(item.filename, relative);
     if (dir) return dir;
   }
-  return "~/Downloads";
+  return (await downloadsRoot({ probe: false })) || "~/Downloads";
 }
 
 function codeBlock(text) {
@@ -1022,28 +1221,153 @@ async function renderYtDlp(external, job) {
 
 // ---------- índice del curso ----------
 
-async function fileExists(relative) {
-  try {
-    const parts = relative.split("/");
-    const name = parts.pop();
-    let dir = destDir;
-    for (const part of parts) dir = await dir.getDirectoryHandle(part);
-    await dir.getFileHandle(name);
-    return true;
-  } catch {
-    return false;
+const escapeRegex = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * ¿Ya está ese archivo en el destino? Devuelve su ruta (relativa al destino) o null.
+ * En la carpeta elegida se mira directamente, y un archivo vacío no cuenta (es el
+ * resto de una descarga cortada). En Descargas se consulta el historial de
+ * descargas del navegador, que sabe si el archivo sigue en su sitio.
+ * @param {string} relative
+ * @param {{ anyExtension?: boolean, inDownloads?: boolean, taken?: Set<string> }} [options]
+ *   anyExtension: `relative` no lleva extensión y vale el archivo que la tenga (p. ej.
+ *   un adjunto cuyo tipo no se sabía). inDownloads: mirar en Descargas aunque haya
+ *   una carpeta elegida (ahí acaban los adjuntos que su servidor no deja guardar en ella).
+ *   taken: nombres (en minúsculas) que no cuentan, porque son de otro archivo.
+ */
+async function existingFile(relative, { anyExtension = false, inDownloads = !destDir, taken = null } = {}) {
+  const cut = relative.lastIndexOf("/") + 1;
+  const folder = relative.slice(0, cut);
+  const name = relative.slice(cut);
+  // Hay sistemas que guardan "á" como "a" + tilde. El archivo se busca con el nombre
+  // tal cual se escribió y, si no, en sus otras formas; al comparar, todo va en la misma.
+  const wanted = name.normalize("NFC");
+  const forms = [...new Set([name, wanted, name.normalize("NFD")])];
+  const matches = (found) => {
+    const candidate = String(found).normalize("NFC");
+    if (taken && taken.has(candidate.toLowerCase())) return false;
+    return candidate === wanted || (anyExtension && candidate.startsWith(`${wanted}.`) && /^\.[A-Za-z0-9]{1,12}$/.test(candidate.slice(wanted.length)));
+  };
+  if (!inDownloads) {
+    try {
+      let dir = destDir;
+      for (const part of folder.split("/").filter(Boolean)) dir = await dir.getDirectoryHandle(part);
+      if (!anyExtension) {
+        if (!matches(name)) return null;
+        for (const form of forms) {
+          const handle = await dir.getFileHandle(form).catch(() => null);
+          if (handle && (await handle.getFile()).size > 0) return folder + form;
+        }
+        return null;
+      }
+      for await (const [candidate, handle] of dir.entries()) {
+        if (handle.kind === "file" && matches(candidate) && (await handle.getFile()).size > 0) return folder + candidate;
+      }
+    } catch { /* no existe la carpeta o el archivo */ }
+    return null;
   }
+  // El historial guarda la ruta completa. Se busca esa ruta exacta, desde la carpeta
+  // de Descargas: buscar solo por el final daría por bueno un archivo de otra
+  // subcarpeta (p. ej. la que se usaba antes de cambiar el destino). Sin saber
+  // dónde está Descargas no se puede asegurar: se toma como que no está.
+  await historyReady();
+  // Al escribir el índice final no se hace la prueba de la carpeta: se usa lo que se
+  // sepa. En cualquier otro momento, cancelar no espera a esa prueba.
+  const root = finishing
+    ? await downloadsRoot({ probe: false })
+    : await Promise.race([downloadsRoot(), whenCancelled.then(() => null)]);
+  if (cancelled() && !finishing) throw cancelError();
+  if (!root) return null;
+  const before = [...root.split(/[\\/]/), ...folder.split("/").filter(Boolean)].map(escapeRegex).join("[\\\\/]");
+  const found = await searchDownloads({
+    filenameRegex: `^${before}[\\\\/](${forms.map(escapeRegex).join("|")})${anyExtension ? "(\\.[A-Za-z0-9]{1,12})?" : ""}$`,
+    exists: true,
+    state: "complete",
+  }).catch(() => []);
+  for (const item of found) {
+    const candidate = String(item.filename || "").split(/[\\/]/).pop();
+    if (item.exists !== false && item.fileSize !== 0 && matches(candidate)) return folder + candidate;
+  }
+  return null;
 }
 
-// Archivos de una lección que ya están en la carpeta elegida (de otra descarga).
-// En Descargas no se puede mirar qué hay, así que no se enlaza nada.
+// El historial no vigila si los archivos siguen en disco: lo comprueba cuando se
+// le consulta, y el resultado llega un momento después. El navegador hace esa
+// comprobación como mucho cada 10 segundos (compara segundos enteros: hacen falta
+// 11 de diferencia). Antes de fiarse del historial se espera a que haya pasado
+// ese plazo desde la última consulta, se le consulta y se espera a que dejen de
+// llegar avisos de archivos que ya no están: así no se da por descargado uno
+// que se borró.
+const HISTORY_CHECK_EVERY = 11000;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let historyCheck = null;
+let historyDone = false;
+function historyChecked() {
+  historyCheck ||= (async () => {
+    // La hora anotada puede ir hasta 1,5 s por detrás de la consulta real.
+    const last = Math.max(lastSearchAt, (await previousSearch) + 1500);
+    const wait = last + HISTORY_CHECK_EVERY + 500 - Date.now();
+    if (wait > 0) await pause(Math.min(wait, HISTORY_CHECK_EVERY + 2000));
+    let news = 0;
+    const listener = (delta) => {
+      if (delta.exists) news = Date.now();
+    };
+    chrome.downloads.onChanged.addListener(listener);
+    const start = Date.now();
+    await searchDownloads({ limit: 1 }).catch(() => []);
+    do await pause(200);
+    while (Date.now() - start < 600 || (Date.now() - news < 600 && Date.now() - start < 6000));
+    chrome.downloads.onChanged.removeListener(listener);
+    historyDone = true;
+  })();
+  return historyCheck;
+}
+
+const whenCancelled = new Promise((resolve) => control.aborter.signal.addEventListener("abort", resolve, { once: true }));
+
+// Espera a historyChecked, pero si se cancela no hace esperar: corta ahí. Al
+// escribir el índice final tampoco se espera: para enlazar lo que ya había basta
+// con lo que el historial sepa en ese momento.
+async function historyReady() {
+  if (historyDone || finishing) return;
+  if (!cancelled()) await Promise.race([historyChecked(), whenCancelled]);
+  if (cancelled() && !finishing) throw cancelError();
+}
+
+// Archivos de una lección que ya están en el destino (de otra descarga).
 async function existingFiles(base) {
-  if (!destDir) return [];
   const found = [];
   for (const ext of ["mp4", "m4a", "mp3", "wav", "md"]) {
-    if (await fileExists(`${base}.${ext}`)) found.push(`${base}.${ext}`);
+    const file = await existingFile(`${base}.${ext}`);
+    if (file) found.push(file);
   }
   return found;
+}
+
+// Adjuntos de una lección que ya están en su carpeta (solo con una carpeta por
+// lección en la carpeta elegida, que es donde se puede mirar qué hay): todo lo
+// que no sea su video, su texto o una imagen del texto.
+async function existingAttachments(base) {
+  if (!destDir || !lessonFolders) return [];
+  const cut = base.lastIndexOf("/") + 1;
+  const folder = base.slice(0, cut);
+  const own = base.slice(cut);
+  const found = [];
+  try {
+    let dir = destDir;
+    for (const part of folder.split("/").filter(Boolean)) dir = await dir.getDirectoryHandle(part);
+    // El video y el texto de la lección, también con el nombre simplificado que se
+    // usa cuando el sistema no admite el original.
+    const owners = [...new Set([own, ...asciiFallbacks(base).map((path) => path.split("/").pop())])];
+    const mine = (name) => owners.some((owner) => name.startsWith(`${owner}.`) || name.startsWith(`${owner} (`));
+    for await (const [name, handle] of dir.entries()) {
+      if (handle.kind !== "file" || mine(name) || /^imagen \d+( \(\d+\))?\./.test(name)) continue;
+      // Ni archivos del sistema (.DS_Store, desktop.ini) ni nada que downskool no guardaría.
+      if (DownskoolAttachments.isJunk(name) || !DownskoolAttachments.isSafeName(name)) continue;
+      if ((await handle.getFile()).size > 0) found.push(folder + name);
+    }
+  } catch { /* la carpeta de la lección no existe */ }
+  return found.sort();
 }
 
 /**
@@ -1056,20 +1380,37 @@ async function existingFiles(base) {
  */
 const MEDIA_EXT = /\.(mp4|m4a|mp3|wav|ts)$/i;
 
+// Identifica una lección dentro de un trabajo (dos cursos pueden repetir identificador).
+const lessonKey = (course, lessonId) => `${course || ""}\u0001${lessonId || ""}`;
+
 // Las lecciones de un curso (de outline), con lo que pasó en esta descarga y lo
 // que ya estuviera en la carpeta, listas para el índice y el texto completo.
 async function courseEntries(job, title, outline, folder, results, allowFetch) {
   const entries = [];
   for (const lesson of outline.lessons) {
     const at = job.items.findIndex((item) => item.lessonId === lesson.lessonId && (item.course || job.course || "") === title);
-    const result = at >= 0 ? results[at] : null;
+    // Al reintentar, las lecciones que no se repiten conservan lo que pasó antes.
+    const before = job.carried && job.carried.results[lessonKey(title, lesson.lessonId)];
+    const result = at >= 0 ? results[at] : before || null;
     const base = lessonPath(lesson, folder);
-    let files = result ? [...result.files] : [];
-    // Si en esta descarga no quedó un medio (no estaba en la cola, es de YouTube o
-    // falló), enlazar el que ya hubiera de una descarga anterior.
-    if (!files.some((file) => MEDIA_EXT.test(file))) {
-      for (const file of await existingFiles(base)) if (!files.includes(file)) files.push(file);
+    const files = result ? [...result.files] : [];
+    const attachments = result ? [...result.attachments] : [];
+    const add = (list, more) => {
+      for (const file of more) if (!list.includes(file)) list.push(file);
+    };
+    // ¿Se revisó la lección entera en esta descarga? No si no estaba en la cola, si
+    // no se pudo abrir, o si se canceló antes de mirar su texto y sus adjuntos.
+    const reviewed = !!result && !!result.reviewed;
+    // Lo no revisado conserva lo que guardó el intento anterior (al reintentar) y lo
+    // que ya hubiera en la carpeta. Y si no quedó un medio (es de YouTube o falló),
+    // se enlaza el que ya hubiera de una descarga anterior.
+    const prior = at >= 0 ? job.items[at].prior : null;
+    if (!reviewed && prior) {
+      add(files, prior.files);
+      add(attachments, prior.saved.filter((entry) => !entry.downloads && !entry.key.startsWith("img:")).map((entry) => entry.path));
     }
+    if (!reviewed || !files.some((file) => MEDIA_EXT.test(file))) add(files, await existingFiles(base));
+    if (!reviewed) add(attachments, await existingAttachments(base));
     // Para el texto completo hace falta el de todas las lecciones, no solo las de
     // esta descarga: las que falten se piden a Skool (salvo que se cancelara).
     let text = result ? result.text : null;
@@ -1081,7 +1422,7 @@ async function courseEntries(job, title, outline, folder, results, allowFetch) {
       ...lesson,
       state: result ? result.state : "skipped",
       files: files.filter((file) => file.startsWith(folder)).map((file) => file.slice(folder.length)),
-      attachments: (result ? result.attachments : []).filter((file) => file.startsWith(folder)).map((file) => file.slice(folder.length)),
+      attachments: attachments.filter((file) => file.startsWith(folder)).map((file) => file.slice(folder.length)),
       link: result ? result.link : "",
       error: result ? result.error : "",
       note: result ? result.note : "",
@@ -1164,12 +1505,25 @@ async function readCourses(job) {
   return { items, skipped, outlines };
 }
 
+// La pestaña de Skool de la que salió el trabajo puede haberse cerrado (es lo más
+// común cuando algo falla y se reintenta): vale cualquier otra pestaña de Skool.
+async function skoolTab(tabId) {
+  const onSkool = (tab) => /^https:\/\/([^/]+\.)?skool\.com\//.test((tab && tab.url) || "");
+  if (Number.isInteger(tabId) && (await chrome.tabs.get(tabId).then(onSkool, () => false))) return tabId;
+  const others = await chrome.tabs.query({ url: "https://*.skool.com/*" }).catch(() => []);
+  return others.length ? others[0].id : tabId;
+}
+
 async function main() {
   const jobId = new URLSearchParams(location.search).get("job");
   const job = jobId && (await chrome.storage.session.get(jobId))[jobId];
   if (!job) throw new Error("No se encontró la lista de descargas. Vuelve a intentarlo desde el panel.");
   job.format = FORMAT_LABEL[job.format] ? job.format : "mp4";
   job.quality = job.quality || "best";
+  // Otra pestaña solo sirve si cada lección lleva la dirección de su curso.
+  if (job.courses || (job.items || []).every((item) => !item.lessonId || lessonCourseUrl(job, item))) {
+    job.tabId = await skoolTab(job.tabId);
+  }
   lessonFolders = !!job.lessonFolders;
   if (job.courses) {
     $("name").textContent = `${job.courses.length} curso(s)`;
@@ -1196,6 +1550,7 @@ async function main() {
     (job.text ? " · Con el texto de cada lección" : "") +
     (job.attachments ? " · Con adjuntos" : "") +
     (makesIndex && job.index ? " · Con índice" : "") +
+    (job.skipExisting ? " · Saltando lo ya descargado" : "") +
     (parallel > 1 ? ` · ${parallel} a la vez` : "");
   document.title = `downskool · ${$("name").textContent}`;
 
@@ -1223,9 +1578,10 @@ async function main() {
   const root = destDir ? "" : dest.subdir;
   // Una carpeta por curso. Dos títulos distintos pueden dar el mismo nombre de
   // carpeta (p. ej. "Curso A" y "Curso A?"): el segundo pasa a ser "Curso A (2)".
-  const courseFolder = new Map();
+  // Al reintentar se conservan las carpetas de la primera vez (job.folders).
+  const courseFolder = new Map(Object.entries(job.folders || {}));
   for (const title of courses) {
-    if (!title) continue;
+    if (!title || courseFolder.has(title)) continue;
     const taken = new Set([...courseFolder.values()].map((name) => name.toLowerCase()));
     let name = safeName(title);
     for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${safeName(title)} (${n})`;
@@ -1235,10 +1591,22 @@ async function main() {
     .filter(Boolean).map((part) => `${part}/`).join("");
   const place = (destDir ? destPath : "tu carpeta de descargas") + (root ? ` › ${root}` : "");
 
-  const stats = { ok: 0, failed: 0, empty: 0, cancelled: 0, missed: 0 };
-  // Qué pasó con cada elemento, para el índice del curso.
-  const results = job.items.map(() => ({ state: "cancelled", files: [], attachments: [], note: "", link: "", error: "", text: null }));
+  // Dos lecciones distintas con la misma ruta (mismo título y número) no pueden
+  // usar "ya está descargado": la segunda se saltaría al terminar la primera.
+  const bases = job.items.map((item) => lessonPath(item, folderOf(item)).toLowerCase());
+  const shared = new Set(bases.filter((base, i) => bases.indexOf(base) !== i));
+
+  // ok: lecciones con algo nuevo guardado; kept: las que ya estaban descargadas.
+  // unread: el video ya estaba, pero no se pudo abrir la lección para su texto y adjuntos.
+  const stats = { ok: 0, kept: 0, failed: 0, empty: 0, cancelled: 0, missed: 0, unread: 0 };
+  // Qué pasó con cada elemento, para el índice del curso y para reintentar.
+  // reviewed: se abrió la lección y se miraron su texto y sus adjuntos (si se pedían).
+  const results = job.items.map(() => ({
+    state: "cancelled", files: [], attachments: [], saved: [], missed: 0, unread: false, reviewed: false, note: "", link: "", error: "", text: null,
+  }));
   const external = [];
+  // Posición de cada lección en la descarga original (al reintentar, la que tenía).
+  const orderOf = (i) => (Number.isInteger(job.items[i].order) ? job.items[i].order : i);
   const progress = new Array(total).fill(0);
   let finished = 0;
   const refresh = () => {
@@ -1255,13 +1623,39 @@ async function main() {
     };
     const base = lessonPath(item, folderOf(item));
     const result = results[i];
+    // Saltar lo que ya esté. No con un video suelto (su nombre es el título de la
+    // página, que puede repetirse) ni con dos lecciones que comparten ruta.
+    const skip = !!job.skipExisting && item.kind !== "url" && !item.noSkip && !shared.has(base.toLowerCase());
+    // Al reintentar: lo que el intento anterior sí guardó de esta lección (rutas
+    // reales). No se vuelve a bajar, aunque no se esté saltando lo ya descargado.
+    const prior = item.prior || { files: [], saved: [] };
+    const priorText = prior.files.find((file) => /\.md$/i.test(file));
     const notes = []; // lo guardado además del video; se añade al estado de la fila
     const extra = () => (notes.length ? ` · ${notes.join(" · ")}` : "");
     try {
       await checkpoint();
+      show(skip || item.prior ? "comprobando si ya está descargada…" : "buscando video…", "muted");
+      // ¿El video ya está? (en el formato pedido ahora). Primero, el que guardó el
+      // intento anterior; después, por su nombre: el normal o el simplificado que
+      // se usa cuando el sistema no admite el original.
+      let have = null;
+      if (!item.textOnly) {
+        const video = `${base}.${job.format}`;
+        const candidates = [
+          // (también el que quedó sin convertir, en .ts)
+          ...prior.files.filter((file) => file.toLowerCase().endsWith(`.${job.format}`) || /\.ts$/i.test(file)),
+          ...(skip ? [video, ...asciiFallbacks(video)] : []),
+        ];
+        for (const candidate of candidates) {
+          have = await existingFile(candidate);
+          if (have) break;
+        }
+      }
+      await checkpoint();
       show("buscando video…", "muted");
       let lesson = null, lessonError = null;
-      if (item.lessonId) {
+      // Si ya está y no hay que guardar nada más de la lección, ni siquiera se abre.
+      if (item.lessonId && (!have || job.text || job.attachments)) {
         try {
           lesson = await fetchLesson(job, item);
         } catch (err) {
@@ -1270,14 +1664,31 @@ async function main() {
       }
       await checkpoint();
       if (lesson) result.text = lesson.text || null;
+      // No se pudo abrir la lección y había que guardar su texto o sus adjuntos.
+      const unread = !!lessonError && !!(job.text || job.attachments);
+      const pending = [job.text && "el texto", job.attachments && "los adjuntos"].filter(Boolean).join(" ni ");
+      if (have && unread) {
+        // El video está, pero lo demás quedó sin revisar: no es un "ya estaba" limpio.
+        result.files.unshift(have);
+        result.state = "saved";
+        result.unread = true;
+        result.note = `no se pudo revisar ${pending} en esta descarga`;
+        stats.unread++;
+        show(`✓ el video ya estaba · ✗ no se pudo revisar ${pending} (${lessonError.message})`, "err");
+        return;
+      }
 
       // Adjuntos e imágenes primero: el texto enlaza los que se hayan guardado.
       let local;
+      let fresh = false; // ¿se guardó algo que no estuviera ya?
       if (job.attachments && lesson) {
         show("bajando adjuntos…", "muted");
-        const extras = await saveExtras(job, item, lesson, base, result);
+        const extras = await saveExtras(job, item, lesson, base, result, skip, prior.saved);
         local = extras.local;
+        fresh = extras.saved > 0;
+        result.missed = extras.missed.length;
         if (extras.saved) notes.push(`${extras.saved} adjunto(s)`);
+        if (extras.kept) notes.push(`${extras.kept} adjunto(s) que ya estaban`);
         if (extras.elsewhere) notes.push(`${extras.elsewhere} adjunto(s) en tu carpeta de Descargas (su servidor no dejó guardarlos en la carpeta elegida)`);
         if (extras.missed.length) {
           stats.missed += extras.missed.length;
@@ -1285,19 +1696,38 @@ async function main() {
         }
       }
       let textSaved = false;
-      if (job.text && item.lessonId) {
+      if (job.text && item.lessonId && (lesson || !have)) {
         try {
           if (!lesson) throw lessonError;
-          const file = await saveLessonText(item, lesson, base, local);
+          // Al saltar lo ya descargado (o al reintentar, el que guardó el intento
+          // anterior), el texto se reemplaza: no se duplica.
+          const textBase = priorText ? priorText.slice(0, -3) : base;
+          const replace = skip || !!priorText;
+          const was = replace && !!(await existingFile(`${textBase}.md`));
+          const file = await saveLessonText(item, lesson, textBase, local, replace);
           if (file) {
             result.files.push(file);
             textSaved = true;
-            notes.unshift("texto guardado");
+            if (!was) fresh = true;
+            notes.unshift(was ? "texto actualizado" : "texto guardado");
           }
         } catch (err) {
           if (err.cancelled) throw err;
           notes.unshift(`no se pudo guardar el texto (${err.message})`);
         }
+      }
+      if (unread && job.attachments) notes.push("no se pudieron revisar los adjuntos");
+      result.reviewed = !unread;
+      if (have) {
+        // El video ya estaba: no se vuelve a bajar. (Sin convertir puede ser dos
+        // archivos, video y audio: el índice conserva los dos.)
+        if (/\.ts$/i.test(have)) result.files.unshift(...prior.files.filter((file) => /\.ts$/i.test(file) && file !== have));
+        result.files.unshift(have);
+        result.state = "saved";
+        show(`✓ ya estaba descargada${extra()}`, "ok");
+        if (fresh) stats.ok++;
+        else stats.kept++;
+        return;
       }
       const src = await resolveSource(job, item, lesson, lessonError);
       if (!src) {
@@ -1307,15 +1737,21 @@ async function main() {
         const nothing = `— sin video${job.text ? " ni texto" : ""}${job.attachments ? " ni adjuntos" : ""}`;
         show(done ? `✓ ${notes.join(" · ")} (no tiene video)` : notes.length ? `— sin video${extra()}` : nothing, done ? "ok" : "muted");
         result.state = done ? "saved" : "empty";
-        if (done) stats.ok++;
+        // Si todo lo suyo ya estaba (solo se actualizó el texto), cuenta como "ya estaba".
+        if (done && fresh) stats.ok++;
+        else if (done) stats.kept++;
         else stats.empty++;
         return;
       }
       if (src.type === "external") {
-        external.push({ index: i, title: item.title, url: src.url, output: base, reason: "" });
-        show(`→ con yt-dlp (abajo)${extra()}`, "muted");
+        external.push({ index: orderOf(i), title: item.title, url: src.url, output: base, reason: "" });
+        show(`→ con yt-dlp (abajo)${extra()}`, unread ? "err" : "muted");
         result.state = "external";
         result.link = src.url;
+        if (unread) {
+          result.unread = true;
+          stats.unread++;
+        }
         return;
       }
       show("descargando…", "muted");
@@ -1327,7 +1763,12 @@ async function main() {
       result.files.unshift(...files); // el video, antes que el texto
       result.note = note || "";
       result.state = "saved";
-      show(`✓ ${note || "listo"}${extra()}`, "ok");
+      if (unread) {
+        // El video se bajó, pero su texto o sus adjuntos quedaron sin revisar.
+        result.unread = true;
+        stats.unread++;
+      }
+      show(`✓ ${note || "listo"}${extra()}`, unread ? "err" : "ok");
       stats.ok++;
     } catch (err) {
       if (err.cancelled || cancelled()) {
@@ -1340,7 +1781,7 @@ async function main() {
       // Si había un enlace externo (Vimeo, Loom...), yt-dlp puede intentarlo.
       const link = err.link || item.videoLink;
       if (link && /^https?:/.test(link)) {
-        external.push({ index: i, title: item.title, url: link, output: base, reason: err.message });
+        external.push({ index: orderOf(i), title: item.title, url: link, output: base, reason: err.message });
         show(`✗ ${err.message} → prueba con yt-dlp (abajo)${extra()}`, "err");
         result.state = "external";
         result.link = link;
@@ -1393,7 +1834,8 @@ async function main() {
     finishing = true;
     status(wasCancelled ? "Guardando el índice de lo descargado…" : "Creando el índice…");
     try {
-      const folders = new Map([...courseFolder].map(([title, name]) => [title, `${[root, name].filter(Boolean).join("/")}/`]));
+      const folders = new Map([...courseFolder].filter(([title]) => courses.includes(title))
+        .map(([title, name]) => [title, `${[root, name].filter(Boolean).join("/")}/`]));
       docNotes = await writeCourseDocs(job, folders, results);
     } catch (err) {
       docNotes = [`no se pudo crear el índice (${err.message})`];
@@ -1406,19 +1848,94 @@ async function main() {
 
   const where = place + (courses.length === 1 && courses[0] ? ` › ${courseFolder.get(courses[0])}/` : courses.length > 1 ? ` (${courses.length} cursos)` : "");
   const parts = [`${stats.ok} de ${total} descargado(s) en ${where}`];
-  if (external.length) parts.push(`${external.length} para bajar con yt-dlp (instrucciones abajo)`);
+  if (stats.kept) parts.push(`${stats.kept} ya estaba(n) descargada(s)`);
+  // Al reintentar, siguen en la lista los de yt-dlp de la primera vez.
+  const allExternal = [...((job.carried && job.carried.external) || []), ...external].sort((x, y) => x.index - y.index);
+  if (allExternal.length) parts.push(`${allExternal.length} para bajar con yt-dlp (instrucciones abajo)`);
   if (stats.empty) parts.push(`${stats.empty} sin nada que descargar`);
   if (stats.failed) parts.push(`${stats.failed} con error (revisa la lista)`);
   if (stats.cancelled) parts.push(`${stats.cancelled} cancelado(s)`);
   if (stats.missed) parts.push(`${stats.missed} adjunto(s) sin descargar (revisa la lista)`);
+  if (stats.unread) parts.push(`${stats.unread} sin revisar su texto o sus adjuntos (revisa la lista)`);
   const skipped = job.skipped || [];
   if (skipped.length) parts.push(`${skipped.length} curso(s) sin descargar: ${skipped.map((c) => `${c.title} (${c.error})`).join("; ")}`);
   parts.push(...docNotes);
-  const allGood = stats.failed === 0 && stats.missed === 0 && !skipped.length && external.every((x) => !x.reason) && docNotes.every((note) => !/^no se pud/.test(note));
+  const allGood = stats.failed === 0 && stats.missed === 0 && stats.unread === 0 && !skipped.length &&
+    external.every((x) => !x.reason) && docNotes.every((note) => !/^no se pud/.test(note));
   status(`${cancelled() ? "Cancelado: " : allGood ? "¡Listo! " : "Terminado: "}${parts.join(" · ")}.`);
-  external.sort((x, y) => x.index - y.index);
-  if (external.length) await renderYtDlp(external, job);
+  if (allExternal.length) await renderYtDlp(allExternal, job);
   chrome.storage.session.remove(jobId);
+
+  // Reintentar solo lo que falló, se canceló o se quedó sin algún adjunto o sin revisar.
+  const again = new Set(job.items.map((_, i) => i).filter((i) => {
+    const r = results[i];
+    return r.state === "failed" || r.state === "cancelled" || (r.state === "external" && r.error) || r.missed > 0 || r.unread;
+  }));
+  if (again.size) {
+    $("retry").textContent = `Reintentar lo que falló (${again.size})`;
+    $("retry").hidden = false;
+    $("retry").onclick = async () => {
+      $("retry").disabled = true;
+      const keyOf = (item) => lessonKey(item.course || job.course || "", item.lessonId);
+      // Lo que no se reintenta conserva su resultado, para el índice y la lista de
+      // yt-dlp. El texto solo hace falta para el documento con todo el texto.
+      const carry = (withText) => {
+        const carried = { ...((job.carried && job.carried.results) || {}) };
+        job.items.forEach((item, i) => {
+          if (!item.lessonId) return;
+          if (again.has(i)) {
+            delete carried[keyOf(item)];
+            return;
+          }
+          const { state, files, attachments, link, error, note, reviewed, text } = results[i];
+          carried[keyOf(item)] = { state, files, attachments, link, error, note, reviewed, text: job.fullText ? text : null };
+        });
+        if (!withText) for (const key of Object.keys(carried)) carried[key] = { ...carried[key], text: null };
+        return carried;
+      };
+      const merged = (...lists) => [...new Set(lists.flat())];
+      const retried = new Set([...again].map(orderOf));
+      const items = [...again].map((i) => {
+        const before = job.items[i].prior || { files: [], saved: [] };
+        const now = results[i];
+        // Si la lección se revisó entera, lo anotado ahora ya incluye lo de antes.
+        const seen = new Set();
+        const saved = (now.reviewed ? now.saved : [...before.saved, ...now.saved]).filter((entry) => {
+          const id = `${entry.key}\u0001${entry.path}`;
+          return !seen.has(id) && seen.add(id);
+        });
+        return {
+          ...job.items[i],
+          order: orderOf(i),
+          // Dos lecciones con la misma ruta siguen sin poder usar "ya está descargado".
+          noSkip: !!job.items[i].noSkip || shared.has(bases[i]),
+          // Lo que ya quedó guardado de esta lección (en este intento o en los anteriores).
+          prior: { files: merged(before.files, now.files), saved },
+        };
+      });
+      // Un trabajo nuevo con esas lecciones. Se conservan el mapa del curso (para el
+      // índice) y sus carpetas, y de cada lección no se vuelve a bajar lo que ya guardó.
+      const retryId = `job:${Date.now()}`;
+      const retry = (withText) => ({
+        ...job,
+        items,
+        courses: undefined,
+        skipped: [],
+        folders: Object.fromEntries(courseFolder),
+        carried: { results: carry(withText), external: allExternal.filter((x) => !retried.has(x.index)) },
+      });
+      // Si con el texto no cabe en la memoria de la sesión, va sin él (se vuelve a pedir a Skool).
+      try {
+        await chrome.storage.session.set({ [retryId]: retry(true) })
+          .catch(() => chrome.storage.session.set({ [retryId]: retry(false) }));
+      } catch (err) {
+        $("retry").disabled = false;
+        status(`No se pudo preparar el reintento (${err.message}). Vuelve a lanzar la descarga desde el panel.`);
+        return;
+      }
+      location.href = chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(retryId)}`);
+    };
+  }
 }
 
 function el(tag, className, text) {

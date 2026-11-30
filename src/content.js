@@ -368,9 +368,19 @@
     if (msg.type === "resolve-lesson") {
       // msg.courseUrl: curso de la lección cuando no es el de la página abierta.
       fetchNextData(lessonUrl(msg.lessonId, msg.courseUrl))
-        .then((data) => sendResponse({
-          ok: true, ...mediaFrom(data, msg.lessonId), text: textFrom(data, msg.lessonId, msg.courseUrl),
-        }))
+        .then((data) => {
+          // La página pedida tiene que traer esa lección: si no, es de otro curso (o
+          // de otra página) y no hay que dar por buena una respuesta vacía.
+          let found = false;
+          for (const obj of walk(propsOf(data))) {
+            if (obj.id === msg.lessonId) {
+              found = true;
+              break;
+            }
+          }
+          if (!found) throw new Error("Skool no devolvió esta lección; abre el curso en la pestaña de Skool e inténtalo de nuevo");
+          sendResponse({ ok: true, ...mediaFrom(data, msg.lessonId), text: textFrom(data, msg.lessonId, msg.courseUrl) });
+        })
         .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
       return true;
     }

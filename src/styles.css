@@ -48,6 +48,7 @@ button:disabled { opacity: .45; cursor: default; }
 #queue h3 { font-size: 14px; margin: 14px 0 0; }
 #queue li { padding: 3px 0; word-break: break-word; }
 #controls { justify-content: flex-start; margin: 10px 0 0; }
+#retry { margin: 6px 0 0; }
 .ok { color: #2e7d32; }
 .err { color: var(--error); }
 #lessons li label { align-items: center; }

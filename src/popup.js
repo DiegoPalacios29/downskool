@@ -15,7 +15,7 @@ function cleanTitle(t) {
 
 const prefs = {
   format: "mp4", quality: "best", dest: "", text: true, parallel: 2, index: true, fullText: false,
-  attachments: true, lessonFolders: true,
+  attachments: true, lessonFolders: true, skipExisting: true,
 };
 
 async function loadPrefs() {
@@ -30,6 +30,7 @@ async function loadPrefs() {
   $("text").checked = prefs.text !== false;
   $("attachments").checked = prefs.attachments !== false;
   $("folders").checked = prefs.lessonFolders !== false;
+  $("skip").checked = prefs.skipExisting !== false;
   $("index").checked = prefs.index !== false;
   $("fulltext").checked = prefs.fullText === true;
   syncQuality();
@@ -79,6 +80,10 @@ $("folders").addEventListener("change", () => {
   prefs.lessonFolders = $("folders").checked;
   savePrefs();
 });
+$("skip").addEventListener("change", () => {
+  prefs.skipExisting = $("skip").checked;
+  savePrefs();
+});
 $("index").addEventListener("change", () => {
   prefs.index = $("index").checked;
   savePrefs();
@@ -96,7 +101,8 @@ async function startJob(tabId, course, items, extra = {}) {
   const job = {
     tabId, course, items, format: prefs.format, quality: prefs.quality, dest: prefs.dest, text: prefs.text,
     parallel: prefs.parallel, index: prefs.index !== false, fullText: prefs.fullText === true,
-    attachments: prefs.attachments !== false, lessonFolders: prefs.lessonFolders !== false, ...extra,
+    attachments: prefs.attachments !== false, lessonFolders: prefs.lessonFolders !== false,
+    skipExisting: prefs.skipExisting !== false, ...extra,
   };
   await chrome.storage.session.set({ [jobId]: job });
   chrome.tabs.create({ url: chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(jobId)}`) });
@@ -307,7 +313,11 @@ function renderCurrent(tab, videos) {
     const name = title + (videos.length > 1 ? ` (${i + 1})` : "");
     const btn = el("button", { textContent: "Descargar" });
     btn.addEventListener("click", () =>
-      startJob(tab.id, "", [{ kind: "url", url: v.url, type: v.type, title: name, lessonId: i === 0 ? lessonId : undefined }]));
+      startJob(tab.id, "", [{
+        kind: "url", url: v.url, type: v.type, title: name,
+        // La lección y su página, para guardar su texto aunque luego se use otra pestaña.
+        lessonId: i === 0 ? lessonId : undefined, courseUrl: i === 0 && lessonId ? tab.url : undefined,
+      }]));
     list.append(el("div", { className: "item" },
       el("div", {}, el("strong", { textContent: name }), el("div", { className: "muted", textContent: `${v.source} · ${v.type.toUpperCase()}` })),
       btn));

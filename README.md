@@ -22,6 +22,18 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   comunidad; marcas los que quieras y se descargan uno tras otro, cada uno en su carpeta.
   Los cursos bloqueados salen tachados, sin casilla y con el motivo en rojo (por ejemplo,
   «se desbloquea en el nivel 4»): downskool solo descarga contenido al que ya tienes acceso.
+- **Saltar lo ya descargado:** al repetir la descarga de un curso no se vuelven a bajar
+  los videos, adjuntos e imágenes que ya están; solo lo nuevo. El texto de cada lección
+  se actualiza en vez de duplicarse. En una carpeta elegida se mira la carpeta; en
+  Descargas, el historial de descargas del navegador (solo cuenta el archivo que está
+  justo en el destino de ahora y sigue en disco). Esa comprobación puede tardar unos
+  segundos al empezar, y la primera vez downskool baja y borra un archivo de prueba
+  diminuto para saber dónde está tu carpeta de Descargas. Si no se puede abrir una
+  lección para revisar su texto y sus adjuntos, se avisa en vez de darla por buena.
+  Al terminar, **Reintentar lo que falló** vuelve a intentar solo las lecciones con
+  error, canceladas, sin revisar o con algún adjunto pendiente. De cada una no se vuelve
+  a bajar lo que el intento anterior ya guardó, el índice conserva lo de las demás y, si
+  cerraste la pestaña de Skool, basta con tener otra abierta.
 - **Índice del curso:** al terminar (o al cancelar, con lo que se alcanzó a bajar) se crea
   `00 - Índice.md` en la carpeta del curso, con los módulos y lecciones en orden y enlaces
   al video y al texto de cada una. Si repites la descarga, el índice se reemplaza (en una
