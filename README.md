@@ -110,6 +110,23 @@ La carpeta tiene que existir, y Chrome no acepta carpetas del sistema ni la raí
 Documentos, Escritorio o Descargas (una subcarpeta sí). Con **Guardar en Descargas esta
 vez** se usa `Descargas/<nombre de la carpeta>/`.
 
+### Cursos largos: que la descarga no se quede parada
+
+Los navegadores ponen en reposo las pestañas que llevan un rato en segundo plano, y una
+pestaña en reposo deja de trabajar. downskool necesita dos despiertas: la de descargas y
+la de Skool. Para que un curso largo llegue al final:
+
+- Mientras descarga, las dos pestañas le piden al navegador que no las ponga en reposo.
+- Ninguna espera es infinita. Si la pestaña de Skool no contesta, downskool la recarga y
+  sigue; si una conexión se queda colgada, la corta y la reintenta.
+- Si pasa un rato sin avanzar, la página lo dice.
+- Si aun así se corta (se cerró el navegador, se suspendió el equipo), vuelve a lanzar la
+  descarga con **Saltar lo que ya está descargado**: sigue donde se quedó.
+
+Ayuda dejar la ventana de descargas abierta y que el equipo no se suspenda. En Edge puedes
+además añadir `www.skool.com` a **No poner nunca estos sitios en suspensión**, en
+`edge://settings/system`.
+
 ### YouTube con yt-dlp
 
 **Con doble clic.** Al terminar la cola, si el curso tiene videos de YouTube (o alguno de

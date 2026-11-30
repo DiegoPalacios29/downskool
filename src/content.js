@@ -371,6 +371,32 @@
     return url.href;
   }
 
+  // ---------- no dormirse a mitad de una descarga ----------
+
+  // El navegador pone en reposo las pestañas que llevan un rato en segundo plano, y
+  // una pestaña en reposo no contesta: la descarga se quedaría esperando. Mientras
+  // hay una descarga en curso, esta pestaña mantiene un "bloqueo web": el navegador
+  // no congela una página que tiene uno. La página de descargas lo renueva cada
+  // pocos minutos; si deja de hacerlo (se cerró), se suelta solo.
+  let awake = null;
+  function keepAwake(on) {
+    if (awake) clearTimeout(awake.timer);
+    if (!on) {
+      if (awake) awake.release();
+      awake = null;
+      return;
+    }
+    if (!awake) {
+      let release = () => {};
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+      if (navigator.locks) navigator.locks.request("downskool-descarga", { mode: "shared" }, () => held).catch(() => {});
+      awake = { release, timer: null };
+    }
+    awake.timer = setTimeout(() => keepAwake(false), 12 * 60 * 1000);
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // Solo se atiende a la propia extensión.
     if (!sender || sender.id !== chrome.runtime.id || !msg) return undefined;
@@ -395,6 +421,11 @@
         })
         .catch((err) => sendResponse({ course: "", lessons: [], courses: [], error: String(err) }));
       return true;
+    }
+    if (msg.type === "keep-awake") {
+      keepAwake(!!msg.on);
+      sendResponse({ ok: true });
+      return undefined;
     }
     if (msg.type === "open-course") {
       openCourse(msg.urls, msg.id, msg.title)
