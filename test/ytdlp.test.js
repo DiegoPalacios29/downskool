@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert");
-const { ytdlpCommand, ytdlpFormatArgs, downloadsDirFrom, batQuoted, plainDollar, batchUrl, ytdlpBatch, YTDLP_BAT_NAME } = require("../src/ytdlp.js");
+const { ytdlpCommand, ytdlpFormatArgs, downloadsDirFrom, batQuoted, plainDollar, batchUrl, batchOutput, ytdlpBatch, YTDLP_BAT_NAME } = require("../src/ytdlp.js");
 const { isSafeName } = require("../src/attachments.js");
 
 test("comando MP4 con calidad y nombre con tildes", () => {
@@ -9,10 +9,10 @@ test("comando MP4 con calidad y nombre con tildes", () => {
     output: "Cómo Vender/07 - Recurso CUESTIONARIO",
     format: "mp4",
     quality: "720",
-    dir: "C:\\Users\\dipal\\Downloads",
+    dir: "C:\\Users\\ana\\Downloads",
   });
   assert.equal(cmd,
-    'yt-dlp -P "C:\\Users\\dipal\\Downloads" --referer "https://www.skool.com/" ' +
+    'yt-dlp -P "C:\\Users\\ana\\Downloads" --referer "https://www.skool.com/" ' +
     '-S "res:720,vcodec:h264,acodec:aac" --merge-output-format "mp4" ' +
     '-o "Cómo Vender/07 - Recurso CUESTIONARIO.%(ext)s" "https://www.youtube.com/watch?v=abc123"');
 });
@@ -21,14 +21,14 @@ test("formatos de audio y limpieza de comillas y %", () => {
   assert.deepEqual(ytdlpFormatArgs("mp3"), ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0"]);
   assert.deepEqual(ytdlpFormatArgs("wav").slice(-2), ["--audio-format", "wav"]);
   assert.deepEqual(ytdlpFormatArgs("mp4", "best"), ["-S", "vcodec:h264,res,acodec:aac", "--merge-output-format", "mp4"]);
-  const cmd = ytdlpCommand({ url: "https://youtu.be/x", output: 'Clase "100%" real', format: "m4a" });
+  const cmd = ytdlpCommand({ url: "https://youtu.be/x", output: "Clase 100% real", format: "m4a" });
   assert.match(cmd, /-o "Clase 100 real\.%\(ext\)s"/);
   assert.match(cmd, /-P "~\/Downloads"/);
 });
 
 test("carpeta de descargas desde la ruta de un archivo ya bajado", () => {
-  assert.equal(downloadsDirFrom("C:\\Users\\dipal\\Downloads\\Cómo Vender\\01 - Intro (1).mp4", "Cómo Vender/01 - Intro.mp4"),
-    "C:\\Users\\dipal\\Downloads");
+  assert.equal(downloadsDirFrom("C:\\Users\\ana\\Downloads\\Cómo Vender\\01 - Intro (1).mp4", "Cómo Vender/01 - Intro.mp4"),
+    "C:\\Users\\ana\\Downloads");
   assert.equal(downloadsDirFrom("/home/ana/Descargas/clase.mp3", "clase.mp3"), "/home/ana/Descargas");
   assert.equal(downloadsDirFrom("", "x.mp4"), null);
 });
@@ -45,13 +45,20 @@ test("enlaces que se pueden escribir en el .bat", () => {
   ]) assert.equal(batchUrl(link), "https://www.youtube.com/watch?v=dQw4w9WgXcQ", link);
   assert.equal(batchUrl("https://vimeo.com/123456789?h=abc123"), "https://vimeo.com/123456789?h=abc123");
   assert.equal(batchUrl("https://www.loom.com/share/0a1b2c3d"), "https://www.loom.com/share/0a1b2c3d");
+  assert.equal(batchUrl("https://www.youtube.com/playlist?list=PL123"), "https://www.youtube.com/playlist?list=PL123");
+  // Solo servidores de video conocidos, mirando el servidor de verdad: que la dirección
+  // nombre a YouTube o a Vimeo en otra parte no la convierte en uno de ellos.
+  for (const other of [
+    "https://example.com/video.mp4", "https://example.com/?u=youtube.com/watch", "https://youtube.com.example.org/watch?v=dQw4w9WgXcQ",
+    "https://notvimeo.com/1", "http://vimeo.com/1", "https://vimeo.com:8443/1", "https://127.0.0.1/vimeo.com",
+  ]) assert.equal(batchUrl(other), null, other);
   // Lo que no es una dirección normal se descarta: no puede acabar como un comando.
   for (const bad of [
     "javascript:alert(1)", "file:///C:/Windows/System32/calc.exe", "no es un enlace", "", null,
-    "https://user:pass@example.com/video", "https://example.com/a^b", "https://example.com/a|b",
+    "https://user:pass@vimeo.com/video", "https://vimeo.com/a^b", "https://vimeo.com/a|b",
   ]) assert.equal(batchUrl(bad), null, String(bad));
   // Comillas, espacios y saltos de línea quedan codificados o fuera; nunca tal cual.
-  for (const sneaky of ['https://example.com/v" & calc.exe & "', "https://example.com/v\r\ncalc.exe", "https://youtu.be/abc\" & calc & \""]) {
+  for (const sneaky of ['https://vimeo.com/v" & calc.exe & "', "https://vimeo.com/v\r\ncalc.exe", "https://youtu.be/abc\" & calc & \""]) {
     const safe = batchUrl(sneaky);
     assert.ok(safe === null || !/["\s^|<>]/.test(safe), `${sneaky} -> ${safe}`);
   }
@@ -88,8 +95,8 @@ test("archivo .bat de doble clic para una carpeta de curso", () => {
   assert.deepEqual(lines.slice(at(":salir"), at(":salir") + 4), [":salir", "echo(", "pause", "exit /b"]);
   assert.deepEqual(lines.slice(-4), [":fin", "echo(", "pause", ""]);
   // Con la carpeta del curso indicada (el .bat se guarda en otro sitio), entra en ella.
-  const elsewhere = ytdlpBatch({ dir: "C:\\Users\\dipal\\Documents\\Imperio 100%\\Curso\\", videos: [{ title: "x", url: "https://youtu.be/aaaaaaaaaaa", output: "01 - x" }] });
-  assert.ok(elsewhere.text.split("\r\n").includes('pushd "C:\\Users\\dipal\\Documents\\Imperio 100%%\\Curso" || goto sincarpeta'));
+  const elsewhere = ytdlpBatch({ dir: "C:\\Users\\ana\\Documents\\Imperio 100%\\Curso\\", videos: [{ title: "x", url: "https://youtu.be/aaaaaaaaaaa", output: "01 - x" }] });
+  assert.ok(elsewhere.text.split("\r\n").includes('pushd "C:\\Users\\ana\\Documents\\Imperio 100%%\\Curso" || goto sincarpeta'));
   assert.equal(elsewhere.text.includes("%~dp0"), false);
 });
 
@@ -145,12 +152,13 @@ test("lo que no encaja en el .bat se deja fuera en vez de escribirse a medias", 
     assert.equal(bat.left, 1, output);
   }
   // Un enlace desmesurado tampoco entra; un título larguísimo se acorta al mostrarlo.
-  assert.equal(batchUrl(`https://example.com/${"a".repeat(2100)}`), null);
+  assert.equal(batchUrl(`https://vimeo.com/${"a".repeat(2100)}`), null);
   const long = ytdlpBatch({ videos: [{ ...ok, title: "t".repeat(5000) }] });
   for (const line of long.text.split("\r\n")) assert.ok(line.length < 1000, `${line.length}`);
   // Los ayudantes, por separado.
   assert.equal(batQuoted('a"b\r\nc%d\\\\'), '"abc%%d"');
-  assert.equal(plainDollar("Gana $100 con $HOME y ${USER}"), "Gana $100 con HOME y {USER}");
+  assert.equal(plainDollar("Gana $100 con $HOME, ${USER}, $(x) y `y`"), "Gana 100 con HOME, {USER}, (x) y y");
+  assert.equal(batchOutput("01 - bien/02 - clase"), true);
 });
 
 test("en la carpeta del curso no puede haber un adjunto que cmd tome por un programa", () => {
@@ -161,4 +169,40 @@ test("en la carpeta del curso no puede haber un adjunto que cmd tome por un prog
       assert.equal(isSafeName(`${program}.${ext}`), false, `${program}.${ext}`);
     }
   }
+});
+
+test("la línea para copiar y pegar sigue las mismas reglas que el .bat", () => {
+  const base = { format: "mp4", quality: "best", dir: "C:\\Users\\ana\\Downloads" };
+  // Símbolos que una terminal sustituye dentro de comillas dobles: en el nombre se quitan...
+  const odd = "Curso/01 - x $(y) `z` %TEMP% $HOME w";
+  // (Una ruta con comillas o saltos de línea ni siquiera da línea.)
+  for (const broken of ['Curso/01 "q"', "Curso/01\r\nx"]) assert.equal(ytdlpCommand({ ...base, url: "https://youtu.be/aaaaaaaaaaa", output: broken }), null);
+  for (const shell of ["cmd", "posix"]) {
+    const line = ytdlpCommand({ ...base, shell, url: "https://youtu.be/aaaaaaaaaaa", output: odd });
+    assert.equal(/[\u0000-\u001f\u007f]/.test(line), false, shell);
+    assert.equal(/[$`]/.test(line), false, `${shell}: ${line}`);
+    if (shell === "cmd") {
+      assert.equal((line.match(/"/g) || []).length % 2, 0, line);
+      // El único "%" es el de la plantilla de yt-dlp.
+      assert.deepEqual(line.match(/%[^(]/g), null, line);
+      assert.ok(line.endsWith('"https://www.youtube.com/watch?v=aaaaaaaaaaa"'), line);
+    } else {
+      // Entre comillas simples no se sustituye nada; no queda ninguna comilla simple suelta.
+      assert.equal(line.replace(/'\\''/g, "").split("'").length % 2, 1, line);
+      assert.ok(line.endsWith("'https://www.youtube.com/watch?v=aaaaaaaaaaa'"), line);
+    }
+  }
+  // ...y un enlace que los lleve no se ofrece en Windows (en una terminal de macOS o Linux
+  // va entre comillas simples, donde no significan nada).
+  const percent = "https://vimeo.com/1?t=%50ATH%25";
+  assert.equal(ytdlpCommand({ ...base, url: percent, output: "01 - x" }), null);
+  assert.ok(ytdlpCommand({ ...base, shell: "posix", url: percent, output: "01 - x" }).endsWith(`'${percent}'`));
+  assert.equal(ytdlpCommand({ ...base, url: "https://vimeo.com/1?x=$(y)", output: "01 - x" }), null);
+  // Un enlace que no es de un servidor de video, o una ruta que se sale, no dan línea.
+  assert.equal(ytdlpCommand({ ...base, url: "https://example.com/v.mp4", output: "01 - x" }), null);
+  assert.equal(ytdlpCommand({ ...base, url: "javascript:alert(1)", output: "01 - x" }), null);
+  assert.equal(ytdlpCommand({ ...base, url: "https://youtu.be/aaaaaaaaaaa", output: "../fuera" }), null);
+  assert.equal(ytdlpCommand({ ...base, url: "https://youtu.be/aaaaaaaaaaa", output: "-o x" }), null);
+  // Una comilla simple en la ruta se escapa bien en una terminal de macOS o Linux.
+  assert.ok(ytdlpCommand({ ...base, shell: "posix", url: "https://youtu.be/aaaaaaaaaaa", output: "01 - it's" }).includes(`-o '01 - it'\\''s.%(ext)s'`));
 });

@@ -20,13 +20,24 @@ let converterModule = null;
 const loadConverter = () => (converterModule ||= import("./convert.mjs"));
 
 // `title`: es el título de una página (acaba en "- Skool"); una comunidad puede llamarse así.
+// Nombres que Windows reserva para dispositivos (CON, NUL, COM1...).
+const RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
+
 function safeName(name, title = true) {
-  return (name || "video")
+  const clean = cleanName(name, title);
+  return RESERVED_NAME.test(clean) ? `_${clean}` : clean;
+}
+
+function cleanName(name, title) {
+  return String(name || "video")
+    // Caracteres invisibles o que cambian el sentido del texto.
+    .replace(/[\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, "")
     .replace(title ? /\s*[|·-]\s*Skool\s*$/i : /^$/, "")
     .replace(/[\\/:*?"<>|\u0000-\u001f~%]+/g, " ")
-    // yt-dlp sustituye "$NOMBRE" por variables del sistema: sin ese "$", el nombre
-    // es el mismo lo guarde downskool o yt-dlp. ("$100" no cambia.)
-    .replace(/\$(?=[A-Za-z_{])/g, "")
+    // Sin "$" ni "`": yt-dlp sustituye "$NOMBRE" por variables del sistema y una
+    // terminal sustituye "$(...)" y "`...`". Así el nombre es el mismo lo guarde
+    // downskool o yt-dlp, y es seguro en la línea que se copia y pega.
+    .replace(/[$`]+/g, "")
     .replace(/\s+/g, " ")
     .replace(/^[.\s]+/, "")
     .slice(0, 100)
@@ -99,6 +110,28 @@ function cancelAll() {
 
 // ---------- red ----------
 
+/**
+ * Las direcciones que vienen de un curso o de un servicio de video solo se piden si
+ * son https y de un servidor público: nada de la red local, del propio equipo ni
+ * direcciones numéricas.
+ */
+function publicHost(host) {
+  const name = String(host || "").toLowerCase().replace(/\.$/, "");
+  if (!name.includes(".") || /^[\d.]+$/.test(name) || name.includes(":") || name.startsWith("[")) return false;
+  return !/(^|\.)(localhost|local|internal|intranet|lan|home|corp|test|invalid|example|home\.arpa)$/.test(name);
+}
+
+function webUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    throw new Error("dirección no válida");
+  }
+  if (parsed.protocol !== "https:" || !publicHost(parsed.hostname)) throw new Error(`dirección no admitida (${parsed.hostname || parsed.protocol})`);
+  return parsed.href;
+}
+
 function fatalHttp(url, res) {
   // 403: casi siempre, no tienes acceso a esa lección (curso bloqueado). Un token
   // caducado suele dar 401/410, aunque Skool a veces también responde 403.
@@ -112,10 +145,12 @@ function fatalHttp(url, res) {
 
 async function fetchWithRetry(url, { range, as = "bytes", init = {} } = {}, tries = 4) {
   const headers = { ...(init.headers || {}), ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}) };
+  webUrl(url);
   for (let attempt = 1; ; attempt++) {
     await checkpoint();
     try {
-      const res = await fetch(url, { credentials: "omit", signal: control.aborter.signal, ...init, headers });
+      // (`credentials` va al final: nada de lo que se pase en `init` puede cambiarlo.)
+      const res = await fetch(url, { signal: control.aborter.signal, ...init, headers, credentials: "omit" });
       if ([401, 403, 410].includes(res.status)) throw fatalHttp(url, res);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       if (as === "text") return await res.text();
@@ -132,6 +167,7 @@ async function fetchWithRetry(url, { range, as = "bytes", init = {} } = {}, trie
 
 // Baja un archivo completo a memoria, con progreso (para convertirlo después).
 async function fetchBlob(url, onProgress) {
+  webUrl(url);
   await checkpoint();
   try {
     const res = await fetch(url, { credentials: "omit", signal: control.aborter.signal });
@@ -157,7 +193,15 @@ async function fetchBlob(url, onProgress) {
 
 // ---------- resolver la fuente de un video ----------
 
-const isYouTube = (link) => /youtube\.com|youtu\.be/i.test(link || "");
+// ¿Es un enlace de YouTube? Se mira el servidor de la dirección, no si el texto lo nombra.
+const isYouTube = (link) => {
+  try {
+    const host = new URL(String(link || "")).hostname.toLowerCase();
+    return ["youtube.com", "youtu.be", "youtube-nocookie.com"].some((site) => host === site || host.endsWith(`.${site}`));
+  } catch {
+    return false;
+  }
+};
 
 async function fromLoom(link) {
   const id = (link.match(/loom\.com\/(?:share|embed)\/([a-f0-9]{16,})/i) || [])[1];
@@ -751,6 +795,7 @@ async function pump(res, sink, onProgress) {
 // Baja un archivo directo a la carpeta elegida sin pasarlo por memoria.
 // Devuelve la ruta guardada, o null si el servidor no deja leerlo desde la extensión.
 async function streamToFolder(url, relative, onProgress) {
+  webUrl(url);
   await checkpoint();
   let res;
   try {
@@ -815,6 +860,8 @@ async function streamTsToMp4(plan, relative, onProgress) {
 // ---------- guardar ----------
 
 async function startDownload(url, filename, conflictAction = "uniquify") {
+  // (Lo que la propia página preparó en memoria no viene de fuera.)
+  if (!/^blob:/.test(String(url))) webUrl(url);
   await checkpoint();
   let id;
   const candidates = [filename, ...asciiFallbacks(filename)];
@@ -981,6 +1028,8 @@ async function processItem(src, base, job, onProgress) {
  *   "blocked" (no se pudo leer y no había alternativa).
  */
 async function saveUrl(url, placeFor, { fallback = true, existing = null } = {}) {
+  // Solo direcciones https de servidores públicos: el enlace viene de los datos del curso.
+  webUrl(url);
   await checkpoint();
   let res = null;
   try {
@@ -1055,6 +1104,13 @@ async function saveUrl(url, placeFor, { fallback = true, existing = null } = {})
     await chrome.downloads.removeFile(id).catch(() => {});
     await chrome.downloads.erase({ id }).catch(() => {});
     return { skipped: "page" };
+  }
+  // El navegador decide el nombre final: si no quedó con uno de un tipo permitido, no se conserva.
+  const finalName = item && item.filename ? String(item.filename).split(/[\\/]/).pop() : "";
+  if (finalName && !DownskoolAttachments.isSafeName(finalName)) {
+    await chrome.downloads.removeFile(id).catch(() => {});
+    await chrome.downloads.erase({ id }).catch(() => {});
+    return { skipped: "type" };
   }
   return { path: await savedPath(id), linked: !destDir, id, origins: originsOf(url, item && item.finalUrl, item && item.url) };
 }
@@ -1371,9 +1427,11 @@ function courseBatches(externals, job, absolute = false) {
  */
 async function renderYtDlp(external, job, bats) {
   const dir = await downloadsDir();
+  // Una línea por video; las de enlaces o rutas que no son de fiar no se ofrecen.
   const commands = external.map((x) => DownskoolYtDlp.ytdlpCommand({
-    url: x.url, output: x.output, format: job.format, quality: job.quality, dir,
-  }));
+    url: x.url, output: x.output, format: job.format, quality: job.quality, dir, shell: ON_WINDOWS ? "cmd" : "posix",
+  })).filter(Boolean);
+  const omitted = external.length - commands.length;
   const box = $("ytdlp");
   box.hidden = false;
   box.append(
@@ -1432,12 +1490,24 @@ async function renderYtDlp(external, job, bats) {
     if (left) box.append(el("p", "muted small", `${left} enlace(s) no van en el archivo porque no parecen direcciones normales: usa las líneas de abajo.`));
     box.append(el("h2", "", "O hazlo a mano"));
   }
-  box.append(
-    el("h3", "", "1. Instálalo (solo la primera vez)"),
-    el("p", "muted small", "En el Símbolo del sistema. Después ciérralo y ábrelo de nuevo."),
-    codeBlock(DownskoolYtDlp.YTDLP_INSTALL.join("\n")),
-    el("h3", "", "2. Copia y pega esto en el Símbolo del sistema"),
-    codeBlock(commands.join("\n")));
+  if (omitted) {
+    box.append(el("p", "muted small", `${omitted} de estos videos no tiene(n) línea para copiar: su enlace o su nombre lleva símbolos que una terminal podría interpretar. Ábrelo(s) desde la lección en Skool.`));
+  }
+  if (!commands.length) return;
+  if (ON_WINDOWS) {
+    box.append(
+      el("h3", "", "1. Instálalo (solo la primera vez)"),
+      el("p", "muted small", "En el Símbolo del sistema. Después ciérralo y ábrelo de nuevo."),
+      codeBlock(DownskoolYtDlp.YTDLP_INSTALL.join("\n")),
+      el("h3", "", "2. Copia y pega esto en el Símbolo del sistema"),
+      codeBlock(commands.join("\n")));
+  } else {
+    box.append(
+      el("h3", "", "1. Instala yt-dlp y FFmpeg (solo la primera vez)"),
+      el("p", "muted small", "Con el gestor de paquetes de tu sistema; las instrucciones están en github.com/yt-dlp/yt-dlp."),
+      el("h3", "", "2. Copia y pega esto en la Terminal"),
+      codeBlock(commands.join("\n")));
+  }
 }
 
 // ---------- índice del curso ----------
@@ -1742,8 +1812,11 @@ async function skoolTab(tabId) {
 }
 
 async function main() {
-  const jobId = new URLSearchParams(location.search).get("job");
+  const asked = new URLSearchParams(location.search).get("job") || "";
+  const jobId = /^job:\d+$/.test(asked) ? asked : "";
   const job = jobId && (await chrome.storage.session.get(jobId))[jobId];
+  // La lista (con enlaces temporales de los videos) no se queda guardada al cerrar la página.
+  if (jobId) window.addEventListener("pagehide", () => chrome.storage.session.remove(jobId).catch(() => {}));
   if (!job) throw new Error("No se encontró la lista de descargas. Vuelve a intentarlo desde el panel.");
   job.format = FORMAT_LABEL[job.format] ? job.format : "mp4";
   job.quality = job.quality || "best";
@@ -2196,6 +2269,11 @@ async function main() {
     const r = results[i];
     return r.state === "failed" || r.state === "cancelled" || (r.state === "external" && r.error) || r.missed > 0 || r.unread || r.transcriptFailed;
   }));
+  // Este trabajo era un traslado de adjuntos y el permiso era solo para esta vez: se retira.
+  if (job.bring && Array.isArray(job.revoke) && job.revoke.length) {
+    await chrome.permissions.remove({ origins: job.revoke }).catch(() => {});
+  }
+
   /**
    * Abre un trabajo nuevo con algunas lecciones de este (las de `chosen`, por su
    * posición). Se conservan el mapa del curso (para el índice), sus carpetas y lo que
@@ -2251,6 +2329,7 @@ async function main() {
     const next = (withText) => ({
       ...job,
       bring: false,
+      revoke: [],
       ...extra,
       items,
       courses: undefined,
@@ -2276,7 +2355,17 @@ async function main() {
   const left = destDir && !cancelled()
     ? results.flatMap((r, i) => r.saved.filter((entry) => entry.downloads).map((entry) => ({ i, origins: entry.origins || [], tried: !!entry.tried })))
     : [];
-  const stranded = left.filter((entry) => !entry.tried && entry.origins.length);
+  // Solo servidores públicos, y no más de unos pocos a la vez (cada uno se le muestra a la persona).
+  const allowedOrigin = (origin) => {
+    try {
+      return publicHost(new URL(origin).hostname);
+    } catch {
+      return false;
+    }
+  };
+  const MAX_HOSTS = 8;
+  const offered = [...new Set(left.filter((entry) => !entry.tried).flatMap((entry) => entry.origins).filter(allowedOrigin))].slice(0, MAX_HOSTS);
+  const stranded = left.filter((entry) => !entry.tried && entry.origins.length && entry.origins.every((origin) => offered.includes(origin)));
   const strandedLessons = new Set(stranded.map((entry) => entry.i));
   // Los dos botones repiten lo mismo (lo que falló y las lecciones con adjuntos en
   // Descargas), para que pulsar uno no deje sin hacer lo del otro; solo "traer"
@@ -2298,22 +2387,25 @@ async function main() {
 
   if (stranded.length) {
     const origins = [...new Set(stranded.flatMap((entry) => entry.origins))];
-    const hosts = origins.map((origin) => new URL(origin).hostname);
+    const hosts = origins.map((origin) => new URL(origin).host);
     const explain = `${stranded.length} adjunto(s) quedaron en tu carpeta de Descargas: su servidor (${hosts.join(", ")}) no deja que downskool los lea, ` +
       "y el navegador solo sabe guardar ahí. Si das permiso a downskool para ese servidor, los guarda en la carpeta del curso y borra la copia de Descargas. " +
-      "El permiso queda dado para las próximas veces.";
+      "El permiso se retira al terminar, salvo que marques la casilla.";
     $("bring-text").textContent = explain;
     $("bring").hidden = false;
     $("bring-ok").onclick = async () => {
       $("bring-ok").disabled = true;
       // La petición de permiso tiene que ir lo primero tras el clic.
-      const granted = await chrome.permissions.request({ origins: origins.map((origin) => `${origin}/*`) }).catch(() => false);
+      const patterns = origins.map((origin) => `${origin}/*`);
+      const keep = $("bring-keep").checked;
+      const granted = await chrome.permissions.request({ origins: patterns }).catch(() => false);
       if (!granted) {
         $("bring-ok").disabled = false;
         $("bring-text").textContent = `${explain} (Sin ese permiso se quedan en Descargas.)`;
         return;
       }
-      const failed = await startAgain(both, { bring: true });
+      // Si no se pidió recordarlo, el permiso se retira cuando termine el traslado.
+      const failed = await startAgain(both, { bring: true, revoke: keep ? [] : patterns });
       if (failed) {
         $("bring-ok").disabled = false;
         status(`No se pudo preparar el traslado (${failed}). Vuelve a lanzar la descarga desde el panel.`);
@@ -2323,6 +2415,7 @@ async function main() {
     // Ya se intentó con permiso y siguen sin poder leerse: se quedan en Descargas.
     $("bring-text").textContent = `${left.filter((entry) => entry.tried).length} adjunto(s) siguen en tu carpeta de Descargas: ni con permiso se pudieron leer para guardarlos en la carpeta del curso.`;
     $("bring-ok").hidden = true;
+    $("bring-keep-row").hidden = true;
     $("bring").hidden = false;
   }
 }

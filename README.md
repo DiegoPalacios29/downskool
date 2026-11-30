@@ -61,8 +61,8 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   carpeta**: te pide permiso solo para esos servidores, guarda los archivos en la carpeta
   del curso y borra la copia de Descargas (solo el archivo, y solo si el que guardó en la
   carpeta tiene el mismo tamaño; la carpeta vacía que queda en Descargas la puedes borrar
-  tú). El permiso queda dado para las próximas veces. Si ni con permiso se pueden leer,
-  se quedan en Descargas y la página lo dice.
+  tú). El permiso se retira al terminar, salvo que marques **Recordar este permiso**. Si
+  ni con permiso se pueden leer, se quedan en Descargas y la página lo dice.
 - **Guardar en:** una subcarpeta de Descargas (escribe su nombre, p. ej. `Cursos`) o
   cualquier otra carpeta del disco (pega su ruta, p. ej.
   `C:\Users\tú\Documents\Cursos`). Ver [Carpeta de destino](#carpeta-de-destino).
@@ -213,6 +213,61 @@ Skool es una app Next.js y cada página trae sus datos en `<script id="__NEXT_DA
 > Skool no publica la estructura de sus datos, y puede cambiarla. Si la lista del curso
 > sale vacía, el modo lección (reproducir el video) sigue funcionando. Abre un issue
 > con la URL del tipo de página donde falla.
+
+## Seguridad y privacidad
+
+**Qué datos usa y adónde van.** downskool no tiene servidores propios, no lleva analítica
+ni publicidad y no envía nada a su autor ni a terceros. Solo habla con:
+
+- Skool, con tu sesión ya abierta, para leer las lecciones de los cursos a los que tienes
+  acceso y pedir sus archivos.
+- Los servidores donde están los videos (Skool/Mux, Vimeo, Loom, Wistia) y los adjuntos
+  de cada lección, para descargarlos. A esos no les manda tu sesión de Skool.
+
+Qué guarda en el navegador, y nada más:
+
+- Tus preferencias del panel, incluida la carpeta de destino que escribiste.
+- La ruta de tu carpeta de Descargas (para reconocer lo ya descargado) y el permiso para
+  escribir en las carpetas que elegiste.
+- Mientras el navegador está abierto: la lista de descargas en curso y las direcciones de
+  video vistas en la pestaña de Skool. La lista se borra al terminar o al cerrar su página.
+
+Todo eso se borra al quitar la extensión.
+
+**Permisos que pide y para qué.**
+
+| Permiso | Para qué |
+| --- | --- |
+| `https://*.skool.com/*` | Leer las lecciones en la pestaña de Skool y bajar su video. |
+| `*.mux.com`, `*.vimeo.com`, `*.vimeocdn.com`, `*.akamaized.net`, `*.loom.com`, `*.cloudfront.net`, `*.wistia.com`, `*.wistia.net` | Descargar los videos alojados en Mux, Vimeo, Loom y Wistia (sus redes de distribución incluidas). No se inyecta nada en esas páginas. |
+| `downloads` | Guardar archivos en Descargas, consultar el historial para reconocer lo ya descargado, y borrar una descarga que resultó no ser el archivo (o la copia de Descargas al traerla a tu carpeta). |
+| `storage` | Recordar las opciones del panel. |
+| `webRequest` | "Modo lección": anotar la dirección del video que carga la pestaña de Skool, solo de los servidores de video de la fila anterior. No modifica ni bloquea nada. |
+| `declarativeNetRequestWithHostAccess` | Añadir la cabecera `Referer` de Skool a las descargas que hace la propia extensión, como haría el reproductor. |
+| Opcional: `https://*/*` | No concede nada al instalar. Solo se usa si pulsas **Traerlos a la carpeta**, y solo para los servidores que se te muestran en ese momento. Se retira al terminar, salvo que marques que lo recuerde. |
+
+**Lo que viene de un curso no se ejecuta.** Los títulos, enlaces y archivos de un curso los
+pone quien lo creó, así que se tratan como datos que no son de fiar:
+
+- Solo se guardan solos archivos de tipos conocidos (documentos, datos, imágenes, audio,
+  video). Programas, scripts, accesos directos, SVG, XML y documentos de Office con macros
+  (`.docm`, `.xlsm`…) nunca. Los formatos antiguos de Office (`.doc`, `.xls`, `.ppt`) sí se
+  guardan; pueden llevar macros, que Office bloquea por defecto en archivos descargados.
+- Solo se piden direcciones `https` de servidores públicos (nada de tu red local).
+- Los nombres de archivo y carpeta se limpian, y nada se escribe fuera de la carpeta de
+  destino.
+- En el archivo `.bat` de YouTube y en las líneas para copiar y pegar, todo dato del curso
+  va entre comillas, sin los símbolos que una terminal sustituye, y los enlaces se
+  reconstruyen o se descartan.
+- Las páginas de la extensión no cargan código de internet ni muestran HTML de los cursos.
+
+**Código de terceros.** Dos bibliotecas, incluidas en el repositorio y sin cargar nada en
+tiempo de ejecución: ver [`src/vendor/README.md`](src/vendor/README.md), con su versión y
+su huella SHA-256 (`npm test` comprueba que no han cambiado).
+
+**Descárgala solo de este repositorio.** Cada versión publicada en *Releases* lleva la
+huella SHA-256 de su `.zip`. Para avisar de un problema de seguridad, ver
+[`SECURITY.md`](SECURITY.md).
 
 ## Uso responsable
 

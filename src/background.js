@@ -74,11 +74,19 @@ async function addVideo(tabId, url) {
   await setVideos(tabId, videos);
 }
 
+// Solo se miran las peticiones a los servidores de video conocidos (los mismos de
+// host_permissions): si la persona da permiso para otro servidor (para traer un
+// adjunto a su carpeta), sus peticiones no se observan.
+const MEDIA_HOSTS = [
+  "https://*.skool.com/*", "https://*.mux.com/*", "https://*.loom.com/*", "https://*.vimeo.com/*", "https://*.vimeocdn.com/*",
+  "https://*.akamaized.net/*", "https://*.wistia.com/*", "https://*.wistia.net/*", "https://*.cloudfront.net/*",
+];
+
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
     queue = queue.then(() => addVideo(details.tabId, details.url)).catch(() => {});
   },
-  { urls: ["<all_urls>"], types: ["xmlhttprequest", "media", "other"] }
+  { urls: MEDIA_HOSTS, types: ["xmlhttprequest", "media", "other"] }
 );
 
 // Skool cambia de lección sin recargar: al cambiar la URL se vacía la lista.
@@ -87,9 +95,15 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 });
 chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove(key(tabId)));
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg.type === "get-videos") {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Solo se atiende a la propia extensión (su panel y su página de descargas).
+  if (!sender || sender.id !== chrome.runtime.id || !msg) return undefined;
+  // La lista solo se da a una página de la extensión (el panel), no al código que
+  // corre en la pestaña de Skool.
+  const ownPage = typeof sender.url === "string" && sender.url.startsWith(chrome.runtime.getURL(""));
+  if (msg.type === "get-videos" && Number.isInteger(msg.tabId) && ownPage) {
     getVideos(msg.tabId).then((videos) => sendResponse({ videos }));
     return true;
   }
+  return undefined;
 });

@@ -26,32 +26,50 @@ function ytdlpFormatArgs(format, quality) {
   }
 }
 
-// Comillas dobles para cmd/PowerShell. Se quitan las comillas internas y, en
-// los nombres, los "%" (cmd los interpretaría como variables).
-function q(value, { keepPercent = true } = {}) {
-  let text = String(value).replace(/"/g, "");
-  if (!keepPercent) text = text.replace(/%/g, "");
-  return `"${text}"`;
+// Los títulos y los enlaces vienen de Skool (los escribe quien creó el curso), así
+// que nada de eso puede acabar como un comando, ni en la línea que se copia y pega
+// ni en el archivo .bat. Reglas comunes:
+//   - los enlaces pasan por batchUrl: se reconstruyen o se descartan;
+//   - las rutas pasan por batchOutput y no llevan "$" ni "`";
+//   - todo va entre comillas, sin comillas ni caracteres de control dentro.
+
+// Entre comillas dobles, para pegar en el Símbolo del sistema o en PowerShell: sin
+// comillas ni caracteres de control, y sin los símbolos con los que esos intérpretes
+// sustituyen texto dentro de las comillas ("%" en cmd; "$" y "`" en PowerShell).
+function q(value) {
+  return `"${String(value).replace(/["\u0000-\u001f\u007f%$`]/g, "").replace(/\\+$/, "")}"`;
+}
+
+// Entre comillas simples, para una terminal de macOS o Linux: ahí dentro no se
+// sustituye nada; la comilla simple se cierra, se escapa y se vuelve a abrir.
+function sq(value) {
+  return `'${String(value).replace(/[\u0000-\u001f\u007f]/g, "").replace(/'/g, "'\\''")}'`;
 }
 
 /**
+ * Línea de yt-dlp para copiar y pegar, o null si el enlace o la ruta no son de fiar
+ * (entonces no se ofrece: mejor ninguna línea que una que pueda hacer otra cosa).
  * @param {object} p
  * @param {string} p.url     Enlace del video (YouTube, Vimeo, Loom...).
  * @param {string} p.output  Ruta relativa sin extensión, p. ej. "Curso/07 - Clase".
  * @param {string} [p.format]  mp4 | m4a | mp3 | wav
  * @param {string|number} [p.quality]  best | 1080 | 720 | 480 | 360
  * @param {string} [p.dir]   Carpeta base (la de descargas).
+ * @param {string} [p.shell]  "cmd" (Windows: Símbolo del sistema o PowerShell) o "posix".
+ * @returns {string|null}
  */
-function ytdlpCommand({ url, output, format = "mp4", quality = "best", dir = "~/Downloads" }) {
-  const args = ytdlpFormatArgs(format, quality).map((a) => (a.startsWith("-") ? a : q(a)));
-  return [
-    "yt-dlp",
-    "-P", q(dir),
-    "--referer", q("https://www.skool.com/"),
-    ...args,
-    "-o", `${q(output, { keepPercent: false }).slice(0, -1)}.%(ext)s"`,
-    q(url),
-  ].join(" ");
+function ytdlpCommand({ url, output, format = "mp4", quality = "best", dir = "~/Downloads", shell = "cmd" }) {
+  const link = batchUrl(url);
+  const name = plainDollar(output || "");
+  if (!link || !batchOutput(name)) return null;
+  const posix = shell === "posix";
+  // En Windows no hay forma segura de escribir "%" (ni "$" ni "`") dentro de la línea:
+  // un enlace que los lleve no se ofrece.
+  if (!posix && /[%$`]/.test(link)) return null;
+  const quote = posix ? sq : q;
+  const args = ytdlpFormatArgs(format, quality).map((a) => (a.startsWith("-") ? a : quote(a)));
+  const template = posix ? sq(`${name.replace(/%/g, "%%")}.%(ext)s`) : `${q(name).slice(0, -1)}.%(ext)s"`;
+  return ["yt-dlp", "-P", quote(dir), "--referer", quote("https://www.skool.com/"), ...args, "-o", template, quote(link)].join(" ");
 }
 
 // ---------- archivo de doble clic (.bat) ----------
@@ -63,6 +81,9 @@ function ytdlpCommand({ url, output, format = "mp4", quality = "best", dir = "~/
 
 const YTDLP_BAT_NAME = "00 - Descargar videos de YouTube.bat";
 
+// Servidores de video cuyos enlaces se pueden pasar a yt-dlp (además de YouTube).
+const VIDEO_HOSTS = ["vimeo.com", "loom.com", "wistia.com", "wistia.net"];
+
 // Texto entre comillas dobles para un .bat: sin comillas ni caracteres de control
 // (no puede salirse de las comillas), sin barras invertidas al final (se comerían
 // la comilla de cierre) y con "%" doblado ("%%" es un "%" literal).
@@ -70,17 +91,20 @@ function batQuoted(value) {
   return `"${String(value).replace(/["\u0000-\u001f\u007f]/g, "").replace(/\\+$/, "").replace(/%/g, "%%")}"`;
 }
 
-// yt-dlp sustituye "$NOMBRE" y "${NOMBRE}" en la ruta de salida por variables del
-// sistema, y no hay forma de evitarlo: se quita el "$" que va delante de un nombre.
-// ("$100" no cambia.) downskool hace lo mismo con los nombres que guarda él.
+// Rutas sin "$" ni "`": yt-dlp sustituye "$NOMBRE" por variables del sistema, y una
+// terminal sustituye "$(...)" y "`...`" dentro de comillas dobles. No hay forma de
+// escribirlos sin riesgo, así que se quitan. downskool hace lo mismo con los nombres
+// que guarda él, para que el archivo se llame igual lo baje quien lo baje.
 function plainDollar(text) {
-  return String(text).replace(/\$(?=[A-Za-z_{])/g, "");
+  return String(text).replace(/[$`]/g, "");
 }
 
 /**
- * Enlace que se puede escribir en el .bat, o null si no es de fiar. Un enlace de
- * YouTube se reconstruye desde el identificador del video; cualquier otro tiene
- * que ser http(s), no ser desmesurado y llevar solo caracteres normales de una dirección.
+ * Enlace que se puede pasar a yt-dlp, o null si no es de fiar. Un enlace de YouTube
+ * se reconstruye desde el identificador del video; cualquier otro tiene que ser de un
+ * servidor de video conocido (Vimeo, Loom, Wistia), https, no ser desmesurado y llevar
+ * solo caracteres normales de una dirección. El servidor se mira en la dirección
+ * ya analizada, no buscando su nombre dentro del texto.
  * @param {string} link
  * @returns {string|null}
  */
@@ -91,7 +115,7 @@ function batchUrl(link) {
   } catch {
     return null;
   }
-  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) return null;
+  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || url.port) return null;
   const host = url.hostname.replace(/^(www|m|music)\./, "");
   if (host === "youtu.be" || host === "youtube.com" || host === "youtube-nocookie.com") {
     const id = host === "youtu.be"
@@ -99,8 +123,10 @@ function batchUrl(link) {
       : url.searchParams.get("v") || (url.pathname.match(/^\/(?:embed|shorts|live|v)\/([^/]+)/) || [])[1];
     if (/^[A-Za-z0-9_-]{11}$/.test(id || "")) return `https://www.youtube.com/watch?v=${id}`;
   }
-  if (url.href.length > 2000) return null;
-  return /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]*$/.test(url.href) ? url.href : null;
+  // (Un enlace de YouTube sin identificador de video, como una lista, también vale.)
+  const known = [...VIDEO_HOSTS, "youtube.com", "youtu.be", "youtube-nocookie.com"].some((site) => url.hostname === site || url.hostname.endsWith(`.${site}`));
+  if (!known || url.protocol !== "https:" || url.href.length > 2000) return null;
+  return /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]*$/.test(url.href) ? url.href : null;
 }
 
 // ¿Sirve como ruta de salida dentro de la carpeta del curso? Relativa, con "/", sin
@@ -207,7 +233,7 @@ function downloadsDirFrom(fullPath, relative) {
 }
 
 const DownskoolYtDlp = {
-  YTDLP_INSTALL, YTDLP_BAT_NAME, ytdlpFormatArgs, ytdlpCommand, batQuoted, plainDollar, batchUrl, ytdlpBatch, downloadsDirFrom,
+  YTDLP_INSTALL, YTDLP_BAT_NAME, ytdlpFormatArgs, ytdlpCommand, batQuoted, plainDollar, batchUrl, batchOutput, ytdlpBatch, downloadsDirFrom,
 };
 if (typeof module !== "undefined") module.exports = DownskoolYtDlp;
 else self.DownskoolYtDlp = DownskoolYtDlp;

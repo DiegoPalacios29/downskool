@@ -368,7 +368,7 @@ async function main() {
 
   const [course, captured] = await Promise.all([
     chrome.tabs.sendMessage(tab.id, { type: "list-lessons" }).catch(() => null),
-    chrome.runtime.sendMessage({ type: "get-videos", tabId: tab.id }),
+    chrome.runtime.sendMessage({ type: "get-videos", tabId: tab.id }).catch(() => null),
   ]);
 
   community = (course && typeof course.community === "string" && course.community.trim()) || "";
@@ -384,7 +384,7 @@ async function main() {
     $("course-lock").hidden = false;
     $("course-lock").textContent = `Este curso está bloqueado (${mine.reason || "aún no tienes acceso"}): Skool no dejará descargar sus videos hasta que lo desbloquees.`;
   }
-  const shownCurrent = renderCurrent(tab, captured.videos);
+  const shownCurrent = renderCurrent(tab, (captured && captured.videos) || []);
 
   if (course === null) {
     $("message").textContent = "Recarga la página de Skool (F5) para que downskool pueda leerla.";

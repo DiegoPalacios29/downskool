@@ -40,8 +40,14 @@
 
   // Datos de una página de Skool y la dirección en la que acabó (Skool redirige,
   // p. ej., /classroom/<id interno> a /classroom/<id corto>?md=<primera lección>).
+  // Solo se piden páginas de la propia Skool: la dirección llega de los datos del
+  // curso, y la petición lleva la sesión de la persona.
   async function fetchPage(url) {
-    const res = await fetch(url, { credentials: "include" });
+    const target = new URL(url, location.href);
+    if (target.origin !== location.origin) throw new Error("esa dirección no es de esta página de Skool");
+    const res = await fetch(target.href, { credentials: "include" });
+    // Tampoco si Skool redirige a otro sitio.
+    if (res.url && new URL(res.url).origin !== location.origin) throw new Error("Skool redirigió a otro sitio");
     if (!res.ok) throw new Error(`Skool respondió ${res.status}`);
     const doc = new DOMParser().parseFromString(await res.text(), "text/html");
     const data = parseNextData(doc);
@@ -365,7 +371,9 @@
     return url.href;
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    // Solo se atiende a la propia extensión.
+    if (!sender || sender.id !== chrome.runtime.id || !msg) return undefined;
     if (msg.type === "list-lessons") {
       fetchNextData(location.href)
         .catch(() => parseNextData(document))
