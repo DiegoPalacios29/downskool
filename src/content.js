@@ -379,6 +379,9 @@
   // no congela una página que tiene uno. La página de descargas lo renueva cada
   // pocos minutos; si deja de hacerlo (se cerró), se suelta solo.
   const awake = new Map(); // quién lo pidió → temporizador que lo suelta
+  // Los bloqueos son de todo el sitio y la página puede listarlos: el nombre es al azar,
+  // para que no diga qué extensión lo tiene ni qué está haciendo.
+  const lockName = (crypto.randomUUID && crypto.randomUUID()) || `l${Date.now()}${Math.random().toString(36).slice(2)}`;
   let unlock = null;
   function keepAwake(on, who) {
     clearTimeout(awake.get(who));
@@ -388,7 +391,7 @@
       const held = new Promise((resolve) => {
         unlock = resolve;
       });
-      if (navigator.locks) navigator.locks.request("downskool-descarga", { mode: "shared" }, () => held).catch(() => {});
+      if (navigator.locks) navigator.locks.request(lockName, { mode: "shared" }, () => held).catch(() => {});
     } else if (!awake.size && unlock) {
       unlock();
       unlock = null;
@@ -422,7 +425,7 @@
     }
     if (msg.type === "keep-awake") {
       keepAwake(!!msg.on, String(msg.id || "").slice(0, 64));
-      sendResponse({ ok: true });
+      sendResponse({ ok: true, holders: awake.size });
       return undefined;
     }
     if (msg.type === "open-course") {

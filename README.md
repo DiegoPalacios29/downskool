@@ -121,8 +121,13 @@ pestaña en reposo deja de trabajar. downskool necesita dos despiertas: la de de
 la de Skool. Para que un curso largo llegue al final:
 
 - Mientras descarga, las dos pestañas le piden al navegador que no las ponga en reposo.
-- Ninguna espera es infinita. Si la pestaña de Skool no contesta, downskool la recarga y
-  sigue; si una conexión se queda colgada, la corta y la reintenta.
+- Ninguna espera es infinita. Si una conexión se queda colgada, downskool la corta y la
+  reintenta; si solo va lenta, la deja seguir.
+- Si la pestaña de Skool no contesta, primero mira si sigue ahí. Si solo va lenta, le da
+  más tiempo; si está dormida, la recarga y sigue.
+- Si la pestaña de Skool se cerró o no vuelve, la cola se pone **en pausa** y lo avisa, en
+  vez de dar por fallado todo lo que falta: abre el curso en Skool en otra pestaña y pulsa
+  **Reanudar**.
 - Si pasa un rato sin avanzar, la página lo dice.
 - Si aun así se corta (se cerró el navegador, se suspendió el equipo), vuelve a lanzar la
   descarga con **Saltar lo que ya está descargado**: sigue donde se quedó.
