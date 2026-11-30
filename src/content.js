@@ -151,15 +151,21 @@
       return typeof name === "string" && name.trim() ? name.trim() : "";
     };
     const props = propsOf(data);
+    // Si los datos traen el nombre corto de su comunidad, tiene que ser el de la
+    // dirección (al cambiar de comunidad sin recargar, los datos pueden ser de la anterior).
+    const matches = (group) => !slug || typeof group.name !== "string" || group.name.toLowerCase() === slug;
     for (const key of ["currentGroup", "group"]) {
       const name = shown(props[key]);
-      if (name) return name;
+      if (name && matches(props[key])) return name;
     }
     if (slug) {
       for (const obj of walk(props)) {
         if (typeof obj.name === "string" && obj.name.toLowerCase() === slug && shown(obj)) return shown(obj);
       }
     }
+    // Sin el dato: el nombre de la dirección, pero solo en las páginas de cursos de
+    // una comunidad (en /settings o /discovery no hay comunidad).
+    if (location.pathname.split("/")[2] !== "classroom") return "";
     return slug.split("-").filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
   }
 

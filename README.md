@@ -13,7 +13,7 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
 - **Calidad:** máxima, 1080p, 720p, 480p o 360p (la más cercana sin pasarse).
 - **Cola de descargas:** se abre una pestaña que baja los videos, con el progreso y el
   estado de cada lección. Se guardan por módulo:
-  `Descargas/<Curso>/01 - <Módulo>/01 - <Lección>.mp4`.
+  `Descargas/<Comunidad>/<Curso>/01 - <Módulo>/01 - <Lección>.mp4`.
 - **A la vez:** baja 1, 2 o 3 lecciones al mismo tiempo.
 - **Pausar y cancelar:** la cola se puede pausar y reanudar, o cancelar. Al cancelar no
   quedan archivos a medias y lo ya descargado se conserva. Una pausa larga puede hacer
@@ -50,15 +50,19 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   YouTube, Vimeo, Loom o Wistia no la traen por esta vía.
 - **Carpeta de la comunidad:** los cursos de una misma comunidad de Skool van juntos,
   dentro de una carpeta con su nombre: `<Destino>/<Comunidad>/<Curso>/…`. Se puede
-  desactivar en el panel. Si ya tenías cursos descargados sueltos, muévelos dentro de la
-  carpeta de la comunidad para que **Saltar lo ya descargado** los reconozca.
+  desactivar en el panel. Si ya tenías cursos descargados sueltos en una carpeta elegida,
+  muévelos dentro de la carpeta de la comunidad para que **Saltar lo ya descargado** los
+  reconozca. En Descargas no sirve moverlos (ahí se reconocen por el historial del
+  navegador, que recuerda la ruta original): para esos cursos, desmarca la casilla.
 - **Adjuntos que quedan en Descargas:** para guardar un archivo en la carpeta elegida,
   downskool tiene que poder leerlo, y hay servidores que no lo permiten (por ejemplo, un
   `.zip` alojado en el sitio de quien creó el curso). En ese caso lo baja el navegador,
   que solo sabe guardar en Descargas. Al terminar, la página ofrece **Traerlos a la
   carpeta**: te pide permiso solo para esos servidores, guarda los archivos en la carpeta
-  del curso y borra la copia de Descargas. El permiso queda dado para las próximas veces
-  (se puede quitar en la página de la extensión del navegador).
+  del curso y borra la copia de Descargas (solo el archivo, y solo si el que guardó en la
+  carpeta tiene el mismo tamaño; la carpeta vacía que queda en Descargas la puedes borrar
+  tú). El permiso queda dado para las próximas veces. Si ni con permiso se pueden leer,
+  se quedan en Descargas y la página lo dice.
 - **Guardar en:** una subcarpeta de Descargas (escribe su nombre, p. ej. `Cursos`) o
   cualquier otra carpeta del disco (pega su ruta, p. ej.
   `C:\Users\tú\Documents\Cursos`). Ver [Carpeta de destino](#carpeta-de-destino).
