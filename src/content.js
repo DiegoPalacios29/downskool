@@ -378,23 +378,24 @@
   // hay una descarga en curso, esta pestaña mantiene un "bloqueo web": el navegador
   // no congela una página que tiene uno. La página de descargas lo renueva cada
   // pocos minutos; si deja de hacerlo (se cerró), se suelta solo.
-  let awake = null;
-  function keepAwake(on) {
-    if (awake) clearTimeout(awake.timer);
-    if (!on) {
-      if (awake) awake.release();
-      awake = null;
-      return;
-    }
-    if (!awake) {
-      let release = () => {};
+  const awake = new Map(); // quién lo pidió → temporizador que lo suelta
+  // Los bloqueos son de todo el sitio y la página puede listarlos: el nombre es al azar,
+  // para que no diga qué extensión lo tiene ni qué está haciendo.
+  const lockName = (crypto.randomUUID && crypto.randomUUID()) || `l${Date.now()}${Math.random().toString(36).slice(2)}`;
+  let unlock = null;
+  function keepAwake(on, who) {
+    clearTimeout(awake.get(who));
+    awake.delete(who);
+    if (on && awake.size < 20) awake.set(who, setTimeout(() => keepAwake(false, who), 12 * 60 * 1000));
+    if (awake.size && !unlock) {
       const held = new Promise((resolve) => {
-        release = resolve;
+        unlock = resolve;
       });
-      if (navigator.locks) navigator.locks.request("downskool-descarga", { mode: "shared" }, () => held).catch(() => {});
-      awake = { release, timer: null };
+      if (navigator.locks) navigator.locks.request(lockName, { mode: "shared" }, () => held).catch(() => {});
+    } else if (!awake.size && unlock) {
+      unlock();
+      unlock = null;
     }
-    awake.timer = setTimeout(() => keepAwake(false), 12 * 60 * 1000);
   }
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -423,8 +424,8 @@
       return true;
     }
     if (msg.type === "keep-awake") {
-      keepAwake(!!msg.on);
-      sendResponse({ ok: true });
+      keepAwake(!!msg.on, String(msg.id || "").slice(0, 64));
+      sendResponse({ ok: true, holders: awake.size });
       return undefined;
     }
     if (msg.type === "open-course") {

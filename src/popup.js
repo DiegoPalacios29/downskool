@@ -351,6 +351,8 @@ function renderCurrent(tab, videos) {
   const title = cleanTitle(tab.title) || "video";
   // Lección abierta (?md=<id>), para guardar también su texto.
   const lessonId = new URL(tab.url).searchParams.get("md") || undefined;
+  // Fuera de un curso (una publicación de la comunidad con un video) no es una lección.
+  if (!/\/classroom(\/|$)/.test(new URL(tab.url).pathname)) $("current-title").textContent = "Video de esta página";
   videos.forEach((v, i) => {
     const name = title + (videos.length > 1 ? ` (${i + 1})` : "");
     const btn = el("button", { textContent: "Descargar" });
@@ -398,7 +400,7 @@ async function main() {
   if (course === null) {
     $("message").textContent = "Recarga la página de Skool (F5) para que downskool pueda leerla.";
   } else if (!shownCourse && !shownCourses && !shownCurrent) {
-    $("message").textContent = "No se encontraron videos. Entra a la sección Classroom de un curso, o reproduce el video de la lección unos segundos.";
+    $("message").textContent = "No se encontraron videos. Entra a la sección Classroom de un curso, o reproduce unos segundos el video de la lección o de la publicación y vuelve a abrir este panel.";
   } else {
     $("message").hidden = true;
   }

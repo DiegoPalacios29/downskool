@@ -83,6 +83,10 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   comandos para copiar y pegar, como antes.
 - **Modo lección:** si un video no aparece en la lista, reprodúcelo unos segundos. La
   extensión detecta el stream en la red y lo muestra en *Video de esta lección*.
+- **Videos de una publicación** (por ejemplo, la grabación de un directo que alguien subió
+  a la comunidad): abre la publicación, dale a reproducir unos segundos y abre el panel.
+  Aparece en *Video de esta página* con su botón **Descargar**. Si el video trae
+  subtítulos, la casilla de la transcripción también sirve aquí.
 
 | Origen del video | Soporte |
 | --- | --- |
@@ -117,8 +121,13 @@ pestaña en reposo deja de trabajar. downskool necesita dos despiertas: la de de
 la de Skool. Para que un curso largo llegue al final:
 
 - Mientras descarga, las dos pestañas le piden al navegador que no las ponga en reposo.
-- Ninguna espera es infinita. Si la pestaña de Skool no contesta, downskool la recarga y
-  sigue; si una conexión se queda colgada, la corta y la reintenta.
+- Ninguna espera es infinita. Si una conexión se queda colgada, downskool la corta y la
+  reintenta; si solo va lenta, la deja seguir.
+- Si la pestaña de Skool no contesta, primero mira si sigue ahí. Si solo va lenta, le da
+  más tiempo; si está dormida, la recarga y sigue.
+- Si la pestaña de Skool se cerró o no vuelve, la cola se pone **en pausa** y lo avisa, en
+  vez de dar por fallado todo lo que falta: abre el curso en Skool en otra pestaña y pulsa
+  **Reanudar**.
 - Si pasa un rato sin avanzar, la página lo dice.
 - Si aun así se corta (se cerró el navegador, se suspendió el equipo), vuelve a lanzar la
   descarga con **Saltar lo que ya está descargado**: sigue donde se quedó.
