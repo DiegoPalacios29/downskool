@@ -15,7 +15,7 @@ function cleanTitle(t) {
 
 const prefs = {
   format: "mp4", quality: "best", dest: "", text: true, parallel: 2, index: true, fullText: false,
-  attachments: true, lessonFolders: true,
+  attachments: true, lessonFolders: true, skipExisting: true,
 };
 
 async function loadPrefs() {
@@ -30,6 +30,7 @@ async function loadPrefs() {
   $("text").checked = prefs.text !== false;
   $("attachments").checked = prefs.attachments !== false;
   $("folders").checked = prefs.lessonFolders !== false;
+  $("skip").checked = prefs.skipExisting !== false;
   $("index").checked = prefs.index !== false;
   $("fulltext").checked = prefs.fullText === true;
   syncQuality();
@@ -79,6 +80,10 @@ $("folders").addEventListener("change", () => {
   prefs.lessonFolders = $("folders").checked;
   savePrefs();
 });
+$("skip").addEventListener("change", () => {
+  prefs.skipExisting = $("skip").checked;
+  savePrefs();
+});
 $("index").addEventListener("change", () => {
   prefs.index = $("index").checked;
   savePrefs();
@@ -96,7 +101,8 @@ async function startJob(tabId, course, items, extra = {}) {
   const job = {
     tabId, course, items, format: prefs.format, quality: prefs.quality, dest: prefs.dest, text: prefs.text,
     parallel: prefs.parallel, index: prefs.index !== false, fullText: prefs.fullText === true,
-    attachments: prefs.attachments !== false, lessonFolders: prefs.lessonFolders !== false, ...extra,
+    attachments: prefs.attachments !== false, lessonFolders: prefs.lessonFolders !== false,
+    skipExisting: prefs.skipExisting !== false, ...extra,
   };
   await chrome.storage.session.set({ [jobId]: job });
   chrome.tabs.create({ url: chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(jobId)}`) });
