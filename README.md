@@ -156,12 +156,18 @@ que tengas derecho a guardar.
 
 ## Instalación (modo desarrollador)
 
-1. Descarga o clona este repositorio.
+1. Descarga el `.zip` de la última versión en
+   [Releases](https://github.com/DiegoPalacios29/downskool/releases/latest) y
+   descomprímelo: queda una carpeta `downskool`. (O clona este repositorio.)
 2. Abre `chrome://extensions` (o `edge://extensions` en Edge) y activa **Modo de desarrollador**.
 3. Pulsa **Cargar descomprimida** (**Cargar desempaquetada** en Edge) y elige la carpeta `downskool`.
 4. Abre (o recarga con F5) la página de un curso en Skool y pulsa el icono de downskool.
 
-Para actualizar: `git pull` en la carpeta y el botón **Recargar** de la extensión.
+Para actualizar: descarga la versión nueva, sustituye la carpeta y pulsa el botón
+**Recargar** de la extensión (si clonaste el repositorio, `git pull` y **Recargar**).
+
+Cada versión publicada lleva en su nota la huella SHA-256 del `.zip`, para comprobar la
+descarga. En Windows (PowerShell): `Get-FileHash downskool-vX.Y.Z.zip -Algorithm SHA256`.
 
 ## Desarrollo
 
