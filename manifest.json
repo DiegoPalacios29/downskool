@@ -19,8 +19,7 @@
     "webRequest",
     "declarativeNetRequestWithHostAccess",
     "downloads",
-    "storage",
-    "tabs"
+    "storage"
   ],
   "optional_host_permissions": [
     "https://*/*"

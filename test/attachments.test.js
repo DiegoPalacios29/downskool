@@ -71,6 +71,18 @@ test("solo se guardan solos los tipos permitidos", () => {
   ]) {
     assert.equal(isSafeName(bad), false, bad);
   }
+  // Lo que va tras el último punto es la extensión, por larga o rara que sea.
+  for (const bad of [
+    "config.application-reference-ms", "enlace.appref-ms", "panel.settingcontent-ms", "tema.themepack", "x.search-connector-ms",
+    "datos.xml", "plano.svg", "Sr. Instalador", "informe.pdf.docm", "macro.docm", "hoja.xlsm", "yt-dlp.conf",
+    "manual‮fdp.exe", "oculto​.pdf",
+  ]) {
+    assert.equal(isSafeName(bad), false, bad);
+  }
+  // Nombres reservados por Windows y caracteres invisibles se limpian al dar el nombre.
+  assert.equal(cleanFileName("CON.pdf"), "_CON.pdf");
+  assert.equal(cleanFileName("nul"), "_nul");
+  assert.equal(cleanFileName("Manual‮​.pdf"), "Manual.pdf");
   // Un programa subido con título de documento: el nombre final manda.
   assert.equal(isSafeName(attachmentName({ title: "Manual" }, "https://x.com/f/abc.exe", 1)), false);
   assert.equal(isSafeName(attachmentName({ title: "Manual.pdf" }, "https://x.com/f/abc.exe", 1)), false);

@@ -2,9 +2,12 @@
 
 // Tipos de archivo que se descargan solos: documentos, datos, imágenes, audio y
 // video. Es una lista cerrada: lo que no está aquí (programas, scripts, accesos
-// directos, documentos con macros...) no se baja automáticamente.
+// directos, documentos de Office con macros como .docm o .xlsm...) no se baja
+// automáticamente. (Los formatos antiguos de Office, .doc/.xls/.ppt, sí están: pueden
+// llevar macros, que Office bloquea por defecto en los archivos descargados.)
+// XML y SVG no: pueden llevar código que se ejecuta al abrirlos en el navegador.
 const FILE_EXT = new Set([
-  "pdf", "zip", "rar", "7z", "json", "csv", "txt", "md", "xml", "yaml", "yml",
+  "pdf", "zip", "rar", "7z", "json", "csv", "txt", "md", "yaml", "yml",
   "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "epub",
   "psd", "ai", "fig", "sql", "css",
   "mp3", "wav", "m4a", "ogg", "flac", "mp4", "mov", "webm", "mkv", "avi",
@@ -66,15 +69,24 @@ function asciiName(name, empty = "archivo") {
 
 // Nombre de archivo válido en Windows, macOS y Linux. Si hay que acortarlo se
 // conserva la extensión, y nunca termina en punto, espacio ni guion.
+// Caracteres invisibles o que cambian el sentido del texto: pueden disfrazar un nombre.
+const HIDDEN = /[\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+// (Para comprobar, sin "g": una expresión global recuerda dónde se quedó entre llamadas.)
+const HAS_HIDDEN = /[\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
+// Nombres que Windows reserva para dispositivos (CON, NUL, COM1...).
+const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
+
 function cleanFileName(name) {
   const text = String(name || "")
+    .replace(HIDDEN, "")
     .replace(/[\\/:*?"<>|\u0000-\u001f~%]+/g, " ")
     .replace(/\s+/g, " ")
     .replace(/^[.\s]+|[.\s\-–—]+$/g, "");
   const ext = extensionOf(text);
   const stem = ext ? text.slice(0, -(ext.length + 1)) : text;
   const short = stem.slice(0, 120 - (ext ? ext.length + 1 : 0)).replace(/[.\s\-–—]+$/g, "");
-  return ext ? (short ? `${short}.${ext}` : "") : short;
+  const clean = ext ? (short ? `${short}.${ext}` : "") : short;
+  return RESERVED.test(clean) ? `_${clean}` : clean;
 }
 
 /**
@@ -104,15 +116,17 @@ function attachmentName(resource, url, position, contentType) {
 // tiene extensión (un archivo sin extensión no se ejecuta al abrirlo). Se mira
 // también cómo quedaría el nombre escrito solo con ASCII.
 function isSafeName(name) {
+  // Lo que va tras el último punto es la extensión, tenga el largo y los símbolos que
+  // tenga. Solo vale si no hay punto, si es de un tipo permitido, o si son solo cifras
+  // (un final como ".0" o ".5" es parte del título: "Plantilla v2.0").
   const allowed = (n) => {
-    const ext = extensionOf(n);
-    // Un final como ".0" o ".5" es parte del título ("Plantilla v2.0"), no un tipo de archivo.
-    return !ext || /^\d+$/.test(ext) || FILE_EXT.has(ext) || IMAGE_EXT.has(ext);
+    const text = String(n);
+    const dot = text.lastIndexOf(".");
+    if (dot < 0) return true;
+    const ext = text.slice(dot + 1).toLowerCase();
+    return /^\d+$/.test(ext) || FILE_EXT.has(ext) || IMAGE_EXT.has(ext);
   };
-  const ascii = asciiName(name);
-  // Sin extensión reconocible pero con un punto cerca del final: mejor no (p. ej. "x.exe–").
-  const odd = (n) => !extensionOf(n) && /\.[^.\s]{1,12}\S?$/.test(n);
-  return !!name && allowed(name) && allowed(ascii) && !odd(name) && !odd(ascii);
+  return !!name && !HAS_HIDDEN.test(String(name)) && allowed(name) && allowed(asciiName(name));
 }
 
 // ¿El nombre termina en una extensión de las permitidas? Si no (sin extensión, o

@@ -61,8 +61,8 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   carpeta**: te pide permiso solo para esos servidores, guarda los archivos en la carpeta
   del curso y borra la copia de Descargas (solo el archivo, y solo si el que guardó en la
   carpeta tiene el mismo tamaño; la carpeta vacía que queda en Descargas la puedes borrar
-  tú). El permiso queda dado para las próximas veces. Si ni con permiso se pueden leer,
-  se quedan en Descargas y la página lo dice.
+  tú). El permiso se retira al terminar, salvo que marques **Recordar este permiso**. Si
+  ni con permiso se pueden leer, se quedan en Descargas y la página lo dice.
 - **Guardar en:** una subcarpeta de Descargas (escribe su nombre, p. ej. `Cursos`) o
   cualquier otra carpeta del disco (pega su ruta, p. ej.
   `C:\Users\tú\Documents\Cursos`). Ver [Carpeta de destino](#carpeta-de-destino).
@@ -224,8 +224,15 @@ ni publicidad y no envía nada a su autor ni a terceros. Solo habla con:
 - Los servidores donde están los videos (Skool/Mux, Vimeo, Loom, Wistia) y los adjuntos
   de cada lección, para descargarlos. A esos no les manda tu sesión de Skool.
 
-Lo único que guarda en el navegador son tus preferencias del panel y, mientras dura la
-sesión, la lista de descargas en curso.
+Qué guarda en el navegador, y nada más:
+
+- Tus preferencias del panel, incluida la carpeta de destino que escribiste.
+- La ruta de tu carpeta de Descargas (para reconocer lo ya descargado) y el permiso para
+  escribir en las carpetas que elegiste.
+- Mientras el navegador está abierto: la lista de descargas en curso y las direcciones de
+  video vistas en la pestaña de Skool. La lista se borra al terminar o al cerrar su página.
+
+Todo eso se borra al quitar la extensión.
 
 **Permisos que pide y para qué.**
 
@@ -233,21 +240,24 @@ sesión, la lista de descargas en curso.
 | --- | --- |
 | `https://*.skool.com/*` | Leer las lecciones en la pestaña de Skool y bajar su video. |
 | `*.mux.com`, `*.vimeo.com`, `*.vimeocdn.com`, `*.akamaized.net`, `*.loom.com`, `*.cloudfront.net`, `*.wistia.com`, `*.wistia.net` | Descargar los videos alojados en Mux, Vimeo, Loom y Wistia (sus redes de distribución incluidas). No se inyecta nada en esas páginas. |
-| `downloads` | Guardar archivos en Descargas. |
+| `downloads` | Guardar archivos en Descargas, consultar el historial para reconocer lo ya descargado, y borrar una descarga que resultó no ser el archivo (o la copia de Descargas al traerla a tu carpeta). |
 | `storage` | Recordar las opciones del panel. |
-| `tabs` | Saber qué pestaña es la de Skool y su título. |
 | `webRequest` | "Modo lección": anotar la dirección del video que carga la pestaña de Skool, solo de los servidores de video de la fila anterior. No modifica ni bloquea nada. |
 | `declarativeNetRequestWithHostAccess` | Añadir la cabecera `Referer` de Skool a las descargas que hace la propia extensión, como haría el reproductor. |
-| Opcional: `https://*/*` | No concede nada al instalar. Solo se usa si pulsas **Traerlos a la carpeta**, y solo para los servidores que se te muestran en ese momento. |
+| Opcional: `https://*/*` | No concede nada al instalar. Solo se usa si pulsas **Traerlos a la carpeta**, y solo para los servidores que se te muestran en ese momento. Se retira al terminar, salvo que marques que lo recuerde. |
 
 **Lo que viene de un curso no se ejecuta.** Los títulos, enlaces y archivos de un curso los
 pone quien lo creó, así que se tratan como datos que no son de fiar:
 
 - Solo se guardan solos archivos de tipos conocidos (documentos, datos, imágenes, audio,
-  video). Programas, scripts, accesos directos, SVG y documentos con macros nunca.
+  video). Programas, scripts, accesos directos, SVG, XML y documentos de Office con macros
+  (`.docm`, `.xlsm`…) nunca. Los formatos antiguos de Office (`.doc`, `.xls`, `.ppt`) sí se
+  guardan; pueden llevar macros, que Office bloquea por defecto en archivos descargados.
+- Solo se piden direcciones `https` de servidores públicos (nada de tu red local).
 - Los nombres de archivo y carpeta se limpian, y nada se escribe fuera de la carpeta de
   destino.
-- En el archivo `.bat` de YouTube todo dato del curso va entre comillas y los enlaces se
+- En el archivo `.bat` de YouTube y en las líneas para copiar y pegar, todo dato del curso
+  va entre comillas, sin los símbolos que una terminal sustituye, y los enlaces se
   reconstruyen o se descartan.
 - Las páginas de la extensión no cargan código de internet ni muestran HTML de los cursos.
 

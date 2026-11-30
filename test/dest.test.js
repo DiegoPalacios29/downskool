@@ -15,16 +15,16 @@ test("subcarpeta relativa, limpia y sin salir de descargas", () => {
 });
 
 test("ruta completa de Windows fuera de descargas", () => {
-  const dest = parseDest('"C:\\Users\\dipal\\Documents\\Imperio Agentico\\"');
-  assert.deepEqual(dest, { subdir: "Imperio Agentico", target: "C:\\Users\\dipal\\Documents\\Imperio Agentico" });
-  assert.equal(destKey(dest.target), "c:/users/dipal/documents/imperio agentico");
-  assert.equal(destKey("c:/Users/dipal/Documents/Imperio Agentico"), destKey(dest.target));
+  const dest = parseDest('"C:\\Users\\ana\\Documents\\Imperio Agentico\\"');
+  assert.deepEqual(dest, { subdir: "Imperio Agentico", target: "C:\\Users\\ana\\Documents\\Imperio Agentico" });
+  assert.equal(destKey(dest.target), "c:/users/ana/documents/imperio agentico");
+  assert.equal(destKey("c:/Users/ana/Documents/Imperio Agentico"), destKey(dest.target));
   assert.deepEqual(parseDest("D:\\"), { subdir: "downskool", target: "D:" });
 });
 
 test("ruta completa que ya está dentro de descargas", () => {
-  assert.deepEqual(parseDest("C:\\Users\\dipal\\Downloads\\Cursos\\Skool"), { subdir: "Cursos/Skool", target: null });
-  assert.deepEqual(parseDest("C:\\Users\\dipal\\Downloads"), { subdir: "", target: null });
+  assert.deepEqual(parseDest("C:\\Users\\ana\\Downloads\\Cursos\\Skool"), { subdir: "Cursos/Skool", target: null });
+  assert.deepEqual(parseDest("C:\\Users\\ana\\Downloads"), { subdir: "", target: null });
 });
 
 test("ruta completa en macOS o Linux", () => {

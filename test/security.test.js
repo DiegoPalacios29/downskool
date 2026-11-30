@@ -17,7 +17,8 @@ test("las bibliotecas incluidas son las documentadas", () => {
 
 test("el manifiesto no pide más de lo documentado", () => {
   const manifest = JSON.parse(read("manifest.json"));
-  assert.deepEqual([...manifest.permissions].sort(), ["declarativeNetRequestWithHostAccess", "downloads", "storage", "tabs", "webRequest"]);
+  // (Sin "tabs": con el permiso para skool.com basta para ver la dirección y el título de sus pestañas.)
+  assert.deepEqual([...manifest.permissions].sort(), ["declarativeNetRequestWithHostAccess", "downloads", "storage", "webRequest"]);
   assert.deepEqual([...manifest.host_permissions].sort(), [
     "https://*.akamaized.net/*", "https://*.cloudfront.net/*", "https://*.loom.com/*", "https://*.mux.com/*", "https://*.skool.com/*",
     "https://*.vimeo.com/*", "https://*.vimeocdn.com/*", "https://*.wistia.com/*", "https://*.wistia.net/*",
@@ -56,4 +57,20 @@ test("los mensajes internos solo se aceptan de la propia extensión", () => {
     assert.equal(listeners, 1, file);
     assert.equal(guards, 1, file);
   }
+});
+
+test("la sesión de la persona no viaja con las descargas de la extensión", () => {
+  // En la página de descargas y en el panel, toda petición va sin credenciales.
+  for (const file of ["src/downloader.js", "src/popup.js"]) {
+    const text = read(file);
+    assert.equal(/credentials:\s*"(include|same-origin)"/.test(text), false, file);
+    const fetches = text.split(/\bfetch\(/).length - 1;
+    const omitted = text.split('credentials: "omit"').length - 1;
+    assert.ok(fetches > 0 && omitted >= fetches, `${file}: ${fetches} peticiones, ${omitted} sin credenciales`);
+  }
+  // En la pestaña de Skool sí se usa la sesión, y solo con direcciones de Skool.
+  const content = read("src/content.js");
+  assert.equal(content.split('credentials: "include"').length - 1, 2);
+  assert.ok(content.includes("target.origin !== location.origin"));
+  assert.ok(content.includes("https://api2.skool.com/files/"));
 });
