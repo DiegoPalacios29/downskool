@@ -98,7 +98,7 @@ function block(node) {
   const attrs = node.attrs || {};
   switch (node.type) {
     case "paragraph": return inline(node.content);
-    case "heading": return `${"#".repeat(Math.min(6, (Number(attrs.level) || 1) + 1))} ${inline(node.content)}`;
+    case "heading": return `${"#".repeat(Math.min(6, (Number(attrs.level) || 1) + headingBase))} ${inline(node.content)}`;
     case "bulletList": case "unorderedList": return list(node, false);
     case "orderedList": return list(node, true);
     case "listItem": return blocks(node.content, "\n");
@@ -122,9 +122,17 @@ function blocks(nodes, sep = "\n\n") {
   return (nodes || []).map(block).filter((text) => text.trim()).join(sep);
 }
 
-function descMarkdown(desc) {
+// Nivel del título bajo el que queda la descripción: sus encabezados van por debajo.
+let headingBase = 1;
+
+function descMarkdown(desc, depth = 1) {
   const doc = parseDesc(desc);
-  return (typeof doc === "string" ? doc : blocks(doc)).trim();
+  headingBase = depth;
+  try {
+    return (typeof doc === "string" ? doc : blocks(doc)).trim();
+  } finally {
+    headingBase = 1;
+  }
 }
 
 // Recursos adjuntos: [{ title, url }]. `url` queda vacío si es un archivo subido
@@ -153,24 +161,32 @@ function parseResources(raw) {
 }
 
 /**
- * Markdown completo de una lección, o "" si no tiene texto ni recursos.
+ * Texto de una lección como sección de un documento, o "" si no tiene texto ni
+ * recursos. `depth` es el nivel de su título (1 = "#"); lo demás va por debajo.
  * @param {{ title?: string, desc?: any, resources?: any, url?: string }} lesson
  */
-function lessonMarkdown({ title, desc, resources, url } = {}) {
-  const body = descMarkdown(desc);
+function lessonSection({ title, desc, resources, url } = {}, depth = 1) {
+  const level = Math.min(5, Math.max(1, depth));
+  const body = descMarkdown(desc, level);
   const files = parseResources(resources);
   if (!body && !files.length) return "";
-  const parts = [`# ${title || "Lección"}`];
+  const parts = [`${"#".repeat(level)} ${title || "Lección"}`];
   if (url) parts.push(`Lección en Skool: ${url}`);
   if (body) parts.push(body);
   if (files.length) {
-    parts.push("## Recursos", files.map((r) =>
+    parts.push(`${"#".repeat(level + 1)} Recursos`, files.map((r) =>
       r.url ? `- ${r.title && r.title !== r.url ? `[${r.title}](${r.url})` : r.url}`
         : `- ${r.title} (archivo adjunto: descárgalo desde la lección en Skool)`).join("\n"));
   }
-  return `${parts.join("\n\n")}\n`;
+  return parts.join("\n\n");
 }
 
-const DownskoolText = { descMarkdown, parseResources, lessonMarkdown };
+// Archivo .md completo de una lección, o "" si no tiene texto ni recursos.
+function lessonMarkdown(lesson) {
+  const section = lessonSection(lesson, 1);
+  return section ? `${section}\n` : "";
+}
+
+const DownskoolText = { descMarkdown, parseResources, lessonSection, lessonMarkdown };
 if (typeof module !== "undefined") module.exports = DownskoolText;
 else self.DownskoolText = DownskoolText;
