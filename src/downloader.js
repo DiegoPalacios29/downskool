@@ -981,6 +981,8 @@ async function processItem(src, base, job, onProgress) {
  *   "blocked" (no se pudo leer y no había alternativa).
  */
 async function saveUrl(url, placeFor, { fallback = true, existing = null } = {}) {
+  // Solo direcciones web: el enlace viene de los datos del curso.
+  if (!/^https?:\/\//i.test(String(url))) throw new Error("no es una dirección web");
   await checkpoint();
   let res = null;
   try {

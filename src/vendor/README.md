@@ -18,3 +18,14 @@ npm run vendor
 El código fuente de mediabunny está en https://github.com/Vanilagy/mediabunny
 (versión 1.65.2). El codificador MP3 usa WebAssembly en un worker, por eso el
 `manifest.json` permite `'wasm-unsafe-eval'`.
+
+## Huellas
+
+Para comprobar que los archivos incluidos no han cambiado (`npm test` lo verifica):
+
+| Archivo | SHA-256 |
+| --- | --- |
+| `mux.min.js` | `79da5742f8985d9362b14a3ca4d705eea726cea6d513d0d019c359bf4eec856b` |
+| `mediabunny.bundle.mjs` | `ff8839429677baa5c2dc72088bdaff7dc8f90819890980e908f270e06255798e` |
+
+Si se regenera `mediabunny.bundle.mjs`, hay que actualizar su huella aquí.

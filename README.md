@@ -214,6 +214,51 @@ Skool es una app Next.js y cada página trae sus datos en `<script id="__NEXT_DA
 > sale vacía, el modo lección (reproducir el video) sigue funcionando. Abre un issue
 > con la URL del tipo de página donde falla.
 
+## Seguridad y privacidad
+
+**Qué datos usa y adónde van.** downskool no tiene servidores propios, no lleva analítica
+ni publicidad y no envía nada a su autor ni a terceros. Solo habla con:
+
+- Skool, con tu sesión ya abierta, para leer las lecciones de los cursos a los que tienes
+  acceso y pedir sus archivos.
+- Los servidores donde están los videos (Skool/Mux, Vimeo, Loom, Wistia) y los adjuntos
+  de cada lección, para descargarlos. A esos no les manda tu sesión de Skool.
+
+Lo único que guarda en el navegador son tus preferencias del panel y, mientras dura la
+sesión, la lista de descargas en curso.
+
+**Permisos que pide y para qué.**
+
+| Permiso | Para qué |
+| --- | --- |
+| `https://*.skool.com/*` | Leer las lecciones en la pestaña de Skool y bajar su video. |
+| `*.mux.com`, `*.vimeo.com`, `*.vimeocdn.com`, `*.akamaized.net`, `*.loom.com`, `*.cloudfront.net`, `*.wistia.com`, `*.wistia.net` | Descargar los videos alojados en Mux, Vimeo, Loom y Wistia (sus redes de distribución incluidas). No se inyecta nada en esas páginas. |
+| `downloads` | Guardar archivos en Descargas. |
+| `storage` | Recordar las opciones del panel. |
+| `tabs` | Saber qué pestaña es la de Skool y su título. |
+| `webRequest` | "Modo lección": anotar la dirección del video que carga la pestaña de Skool, solo de los servidores de video de la fila anterior. No modifica ni bloquea nada. |
+| `declarativeNetRequestWithHostAccess` | Añadir la cabecera `Referer` de Skool a las descargas que hace la propia extensión, como haría el reproductor. |
+| Opcional: `https://*/*` | No concede nada al instalar. Solo se usa si pulsas **Traerlos a la carpeta**, y solo para los servidores que se te muestran en ese momento. |
+
+**Lo que viene de un curso no se ejecuta.** Los títulos, enlaces y archivos de un curso los
+pone quien lo creó, así que se tratan como datos que no son de fiar:
+
+- Solo se guardan solos archivos de tipos conocidos (documentos, datos, imágenes, audio,
+  video). Programas, scripts, accesos directos, SVG y documentos con macros nunca.
+- Los nombres de archivo y carpeta se limpian, y nada se escribe fuera de la carpeta de
+  destino.
+- En el archivo `.bat` de YouTube todo dato del curso va entre comillas y los enlaces se
+  reconstruyen o se descartan.
+- Las páginas de la extensión no cargan código de internet ni muestran HTML de los cursos.
+
+**Código de terceros.** Dos bibliotecas, incluidas en el repositorio y sin cargar nada en
+tiempo de ejecución: ver [`src/vendor/README.md`](src/vendor/README.md), con su versión y
+su huella SHA-256 (`npm test` comprueba que no han cambiado).
+
+**Descárgala solo de este repositorio.** Cada versión publicada en *Releases* lleva la
+huella SHA-256 de su `.zip`. Para avisar de un problema de seguridad, ver
+[`SECURITY.md`](SECURITY.md).
+
 ## Uso responsable
 
 Usa downskool solo con contenido que tienes derecho a ver, para verlo sin conexión.
