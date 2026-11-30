@@ -98,10 +98,14 @@ Vimeo o Loom que el navegador no pudo bajar), downskool crea
   YouTube.bat»** de la página de descargas (el navegador pide confirmación para ese tipo
   de archivo: elige **Conservar**).
 
-Haz doble clic en el archivo. Si Windows pregunta, elige **Ejecutar**. La primera vez se
-ofrece a instalar yt-dlp y FFmpeg; después, cierra la ventana y vuelve a hacer doble clic.
-Los videos quedan en la carpeta de su lección, y si repites la descarga del curso con
-**Saltar lo ya descargado**, downskool los reconoce y los enlaza en el índice.
+Haz doble clic en el archivo. Si Windows muestra un aviso de seguridad, elige **Ejecutar**
+(o **Más información** y luego **Ejecutar de todas formas**). La primera vez se ofrece a
+instalar yt-dlp y FFmpeg; después, cierra la ventana y vuelve a hacer doble clic. Los
+videos quedan junto a su lección. Con una carpeta elegida, si repites la descarga del
+curso con **Saltar lo ya descargado**, downskool los reconoce y los enlaza en el índice
+(en Descargas no puede verlos: solo conoce lo que bajó el navegador).
+
+El archivo solo se crea en Windows.
 
 Es un archivo de comandos de texto que crea downskool; puedes abrirlo con el Bloc de notas
 para ver lo que hace. Los títulos y enlaces del curso van siempre entre comillas, y un

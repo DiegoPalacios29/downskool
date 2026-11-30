@@ -23,6 +23,9 @@ function safeName(name) {
   return (name || "video")
     .replace(/\s*[|·-]\s*Skool\s*$/i, "")
     .replace(/[\\/:*?"<>|\u0000-\u001f~%]+/g, " ")
+    // yt-dlp sustituye "$NOMBRE" por variables del sistema: sin ese "$", el nombre
+    // es el mismo lo guarde downskool o yt-dlp. ("$100" no cambia.)
+    .replace(/\$(?=[A-Za-z_{])/g, "")
     .replace(/\s+/g, " ")
     .replace(/^[.\s]+/, "")
     .slice(0, 100)
@@ -1197,6 +1200,8 @@ function codeBlock(text) {
   return wrap;
 }
 
+const ON_WINDOWS = (navigator.userAgentData && navigator.userAgentData.platform === "Windows") || /^Win/i.test(navigator.platform || "");
+
 /**
  * Archivos de doble clic (.bat) para los videos de yt-dlp: uno por carpeta de curso.
  * Un video suelto (sin carpeta de curso) no lleva.
@@ -1207,6 +1212,7 @@ function codeBlock(text) {
  * @returns {{ folder: string, text: string, count: number, left: number }[]}
  */
 function courseBatches(externals, job, absolute = false) {
+  if (!ON_WINDOWS) return []; // un .bat solo sirve en Windows
   const groups = new Map();
   for (const x of externals) {
     if (!x.folder) continue;
@@ -1229,8 +1235,9 @@ function courseBatches(externals, job, absolute = false) {
 /**
  * @param {object[]} external  videos para yt-dlp.
  * @param {object} job
- * @param {{ saved: string[], error: string }} bats  archivos de doble clic ya guardados
- *   en la carpeta elegida, o el motivo por el que no se pudieron guardar.
+ * @param {{ saved: string[], count: number, error: string }} bats  archivos de doble
+ *   clic ya guardados en la carpeta elegida (y cuántos videos llevan), o el motivo
+ *   por el que no se pudieron guardar.
  */
 async function renderYtDlp(external, job, bats) {
   const dir = await downloadsDir();
@@ -1268,8 +1275,18 @@ async function renderYtDlp(external, job, bats) {
           const url = URL.createObjectURL(new Blob([bat.text], { type: "application/octet-stream" }));
           setTimeout(() => URL.revokeObjectURL(url), 60000);
           try {
-            await chrome.downloads.download({ url, filename: `${bat.folder}${name}`, conflictAction: "overwrite" });
-            btn.textContent = `Guardado en Descargas › ${bat.folder}`;
+            const id = await chrome.downloads.download({ url, filename: `${bat.folder}${name}`, conflictAction: "overwrite" });
+            // El navegador pide confirmación para este tipo de archivo: hasta entonces no está guardado.
+            btn.textContent = "Si el navegador pregunta, elige «Conservar»…";
+            const listener = (delta) => {
+              if (delta.id !== id || !delta.state) return;
+              if (delta.state.current === "complete") btn.textContent = `Guardado en Descargas › ${bat.folder}`;
+              else if (delta.state.current === "interrupted") btn.textContent = "No se guardó: pulsa para intentarlo otra vez";
+              else return;
+              chrome.downloads.onChanged.removeListener(listener);
+            };
+            chrome.downloads.onChanged.addListener(listener);
+            searchDownloads({ id }).then(([item]) => item && listener({ id, state: { current: item.state } })).catch(() => {});
           } catch (err) {
             btn.textContent = `No se pudo guardar (${err.message})`;
           }
@@ -1280,7 +1297,8 @@ async function renderYtDlp(external, job, bats) {
     box.append(el("p", "muted small", "Es un archivo de comandos creado por downskool con las mismas líneas de abajo. " +
       "Si el navegador avisa de que ese tipo de archivo puede ser peligroso, elige «Conservar»; si Windows pregunta al abrirlo, elige «Ejecutar». " +
       "La primera vez se ofrece a instalar yt-dlp."));
-    const left = pending.reduce((sum, bat) => sum + bat.left, 0) + (bats.left || 0);
+    const included = bats.saved.length ? bats.count : pending.reduce((sum, bat) => sum + bat.count, 0);
+    const left = external.filter((x) => x.folder).length - included;
     if (left) box.append(el("p", "muted small", `${left} enlace(s) no van en el archivo porque no parecen direcciones normales: usa las líneas de abajo.`));
     box.append(el("h2", "", "O hazlo a mano"));
   }
@@ -1924,16 +1942,17 @@ async function main() {
   // Archivo de doble clic para los videos de yt-dlp, en la carpeta de cada curso. Con
   // una carpeta elegida se guarda ahora; en Descargas, con un botón (el navegador
   // pide confirmación para ese tipo de archivo y no se puede esperar a eso).
-  const bats = { saved: [], error: "", left: 0 };
+  const bats = { saved: [], count: 0, error: "" };
   if (destDir && allExternal.length) {
     finishing = true;
     try {
       for (const bat of courseBatches(allExternal, job)) {
         bats.saved.push(await saveBlob([bat.text], `${bat.folder}${DownskoolYtDlp.YTDLP_BAT_NAME}`, "application/octet-stream", { overwrite: true }));
-        bats.left += bat.left;
+        bats.count += bat.count;
       }
     } catch (err) {
       bats.saved = [];
+      bats.count = 0;
       bats.error = err.message;
     } finally {
       finishing = false;
