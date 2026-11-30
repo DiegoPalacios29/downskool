@@ -13,7 +13,10 @@ function cleanTitle(t) {
 
 // ---------- opciones (se recuerdan entre usos) ----------
 
-const prefs = { format: "mp4", quality: "best", dest: "", text: true, parallel: 2, index: true, fullText: false };
+const prefs = {
+  format: "mp4", quality: "best", dest: "", text: true, parallel: 2, index: true, fullText: false,
+  attachments: true, lessonFolders: true,
+};
 
 async function loadPrefs() {
   try {
@@ -25,6 +28,8 @@ async function loadPrefs() {
   $("parallel").value = String(Math.min(3, Math.max(1, Number(prefs.parallel) || 2)));
   $("dest").value = prefs.dest || "";
   $("text").checked = prefs.text !== false;
+  $("attachments").checked = prefs.attachments !== false;
+  $("folders").checked = prefs.lessonFolders !== false;
   $("index").checked = prefs.index !== false;
   $("fulltext").checked = prefs.fullText === true;
   syncQuality();
@@ -66,6 +71,14 @@ $("text").addEventListener("change", () => {
   prefs.text = $("text").checked;
   savePrefs();
 });
+$("attachments").addEventListener("change", () => {
+  prefs.attachments = $("attachments").checked;
+  savePrefs();
+});
+$("folders").addEventListener("change", () => {
+  prefs.lessonFolders = $("folders").checked;
+  savePrefs();
+});
 $("index").addEventListener("change", () => {
   prefs.index = $("index").checked;
   savePrefs();
@@ -82,7 +95,8 @@ async function startJob(tabId, course, items, extra = {}) {
   const jobId = `job:${Date.now()}`;
   const job = {
     tabId, course, items, format: prefs.format, quality: prefs.quality, dest: prefs.dest, text: prefs.text,
-    parallel: prefs.parallel, index: prefs.index !== false, fullText: prefs.fullText === true, ...extra,
+    parallel: prefs.parallel, index: prefs.index !== false, fullText: prefs.fullText === true,
+    attachments: prefs.attachments !== false, lessonFolders: prefs.lessonFolders !== false, ...extra,
   };
   await chrome.storage.session.set({ [jobId]: job });
   chrome.tabs.create({ url: chrome.runtime.getURL(`src/downloader.html?job=${encodeURIComponent(jobId)}`) });
@@ -96,7 +110,7 @@ function renderCourse(tab, data) {
   $("course-title").textContent = course || "Curso";
 
   DownskoolLessons.prepareLessons(lessons);
-  const NO_VIDEO = "No tiene video: marca «Guardar también el texto» para bajar su texto";
+  const NO_VIDEO = "No tiene video: marca «Guardar también el texto» o «Descargar los adjuntos» para bajarla";
   const boxes = [];
   const textBoxes = [];
   const ul = $("lessons");
@@ -141,8 +155,11 @@ function renderCourse(tab, data) {
     $("download").disabled = n === 0;
   };
   // Las lecciones de solo texto solo se pueden elegir si se va a guardar el texto.
+  let textOnlyOn = null; // último estado aplicado: solo se toca la selección cuando cambia
   const syncTextOnly = () => {
-    const on = $("text").checked;
+    const on = $("text").checked || $("attachments").checked;
+    if (on === textOnlyOn) return;
+    textOnlyOn = on;
     for (const box of textBoxes) {
       box.disabled = !on;
       box.checked = on;
@@ -154,6 +171,7 @@ function renderCourse(tab, data) {
     update();
   };
   $("text").addEventListener("change", syncTextOnly);
+  $("attachments").addEventListener("change", syncTextOnly);
   boxes.forEach((b) => b.addEventListener("change", update));
   $("all").addEventListener("change", () => {
     boxes.forEach((b) => (b.checked = !b.disabled && $("all").checked));
@@ -175,6 +193,42 @@ function renderCourse(tab, data) {
   return true;
 }
 
+/**
+ * ¿Está bloqueado un curso cuyos datos no lo dicen? Se abre en la pestaña de Skool
+ * y se mira si Skool entrega sus videos. Solo se da por bloqueado con una respuesta
+ * clara; ante un fallo o la duda, queda disponible. Un resultado claro se recuerda
+ * unos minutos para no repetir la comprobación.
+ * @returns {Promise<string|null>} el motivo del bloqueo, o null si se puede descargar.
+ */
+async function courseBlocked(tabId, course) {
+  const key = `access:${course.id || course.urls[0]}`;
+  try {
+    const cached = (await chrome.storage.session.get(key))[key];
+    if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.reason;
+  } catch { /* sin caché */ }
+  const probe = await chrome.tabs.sendMessage(tabId, {
+    type: "probe-course", urls: course.urls, id: course.id, title: course.title,
+  }).catch(() => null);
+  let reason = null;
+  let sure = false; // ¿la respuesta fue clara?
+  if (probe && probe.state === "empty") {
+    reason = "no tiene lecciones a las que tengas acceso";
+    sure = true;
+  } else if (probe && probe.state === "check" && probe.checks && probe.checks.length) {
+    const answers = [];
+    for (const url of probe.checks) {
+      const res = await fetch(url, { credentials: "omit" }).catch(() => null);
+      answers.push(res ? res.status : 0);
+      if (res && res.body) res.body.cancel().catch(() => {});
+    }
+    // Bloqueado solo si Skool rechaza todos los videos comprobados.
+    if (answers.every((status) => status === 401 || status === 403)) reason = "aún no tienes acceso";
+    sure = reason !== null || answers.some((status) => status >= 200 && status < 300);
+  }
+  if (sure) chrome.storage.session.set({ [key]: { reason, at: Date.now() } }).catch(() => {});
+  return reason;
+}
+
 // Lista de cursos de la comunidad, para bajar varios (o todos) de una vez.
 // `expanded`: no hay un curso abierto, así que esta es la sección principal.
 function renderCourses(tab, courses, expanded) {
@@ -182,35 +236,60 @@ function renderCourses(tab, courses, expanded) {
   $("courses").hidden = false;
   $("courses").open = expanded;
 
+  // Un curso bloqueado sale tachado, sin casilla y con el motivo en rojo.
   const boxes = [];
-  for (const [i, course] of courses.entries()) {
+  const rows = courses.map((course, i) => {
     const box = el("input", { type: "checkbox", checked: !course.locked, disabled: !!course.locked });
     box.dataset.index = i;
-    if (!course.locked) boxes.push(box);
-    const label = el("label", { title: course.locked ? "Bloqueado: no tienes acceso a este curso" : "" },
-      box,
-      el("span", { className: "lesson-title", textContent: course.title }),
-      course.locked ? el("span", { className: "tag off", textContent: "🔒" }) : "");
-    $("courses-list").append(el("li", { className: course.locked ? "disabled" : "" }, label));
-  }
+    boxes.push(box);
+    const note = el("span", { className: "reason" });
+    const li = el("li", {}, el("label", {}, box, el("span", { className: "lesson-title" }, el("span", { className: "name", textContent: course.title }), " ", note)));
+    $("courses-list").append(li);
+    return { course, box, note, li };
+  });
+  const block = (row, reason) => {
+    row.box.checked = false;
+    row.box.disabled = true;
+    row.li.className = "disabled blocked";
+    row.note.className = "reason";
+    row.note.textContent = `(bloqueado: ${reason || "aún no tienes acceso"})`;
+  };
+  rows.filter((row) => row.course.locked).forEach((row) => block(row, row.course.reason));
 
   const update = () => {
-    const n = boxes.filter((b) => b.checked).length;
-    $("courses-count").textContent = `${n}/${boxes.length}`;
-    $("courses-all").checked = n > 0 && n === boxes.length;
-    $("courses-all").indeterminate = n > 0 && n < boxes.length;
-    $("courses-all").disabled = boxes.length === 0;
+    const usable = boxes.filter((b) => !b.disabled);
+    const n = usable.filter((b) => b.checked).length;
+    $("courses-count").textContent = `${n}/${usable.length}`;
+    $("courses-all").checked = n > 0 && n === usable.length;
+    $("courses-all").indeterminate = n > 0 && n < usable.length;
+    $("courses-all").disabled = usable.length === 0;
     $("courses-download").disabled = n === 0;
   };
   boxes.forEach((b) => b.addEventListener("change", update));
   $("courses-all").addEventListener("change", () => {
-    boxes.forEach((b) => (b.checked = $("courses-all").checked));
+    boxes.forEach((b) => (b.checked = !b.disabled && $("courses-all").checked));
     update();
   });
 
+  // Si los datos de Skool no dicen si hay acceso a un curso, se comprueba de
+  // verdad: se abre y se mira si entrega su primer video. De dos en dos.
+  const pending = rows.filter((row) => row.course.unknown && !row.course.locked);
+  const checkNext = async () => {
+    for (let row = pending.shift(); row; row = pending.shift()) {
+      row.note.className = "reason checking";
+      row.note.textContent = "comprobando…";
+      const reason = await courseBlocked(tab.id, row.course);
+      if (reason) block(row, reason);
+      else row.note.textContent = "";
+      update();
+    }
+  };
+  checkNext();
+  checkNext();
+
   // La página de descargas lee las lecciones de cada curso: el panel se puede cerrar.
   $("courses-download").addEventListener("click", () => {
-    const chosen = boxes.filter((b) => b.checked).map((b) => courses[Number(b.dataset.index)]);
+    const chosen = boxes.filter((b) => b.checked && !b.disabled).map((b) => courses[Number(b.dataset.index)]);
     startJob(tab.id, "", [], { courses: chosen.map(({ id, title, urls }) => ({ id, title, urls })) });
   });
   update();
@@ -251,6 +330,12 @@ async function main() {
 
   const shownCourse = renderCourse(tab, course);
   const shownCourses = renderCourses(tab, course && course.courses, !shownCourse);
+  // El curso abierto está bloqueado (según la lista de cursos de la comunidad).
+  const mine = shownCourse && course.id && (course.courses || []).find((c) => c.id === course.id);
+  if (mine && mine.locked) {
+    $("course-lock").hidden = false;
+    $("course-lock").textContent = `Este curso está bloqueado (${mine.reason || "aún no tienes acceso"}): Skool no dejará descargar sus videos hasta que lo desbloquees.`;
+  }
   const shownCurrent = renderCurrent(tab, captured.videos);
 
   if (course === null) {

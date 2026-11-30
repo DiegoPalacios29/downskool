@@ -4,6 +4,7 @@
 //   { title, section, sectionNumber, numberInSection, number, locked,
 //     state,   // "saved" | "external" | "failed" | "empty" | "cancelled" | "skipped"
 //     files,   // rutas de sus archivos, relativas a la carpeta del curso
+//     attachments, // rutas de sus adjuntos; se enlazan por su nombre
 //     link,    // enlace del video cuando se baja aparte (YouTube)
 //     error,   // motivo, si falló
 //     note,    // aviso sobre lo guardado (p. ej. el video quedó en Descargas)
@@ -46,6 +47,7 @@ function numbered(entry) {
 function entryLine(entry, position) {
   const files = entry.files || [];
   const notes = files.map((file) => `[${linkLabel(file)}](${linkTarget(file)})`);
+  for (const file of entry.attachments || []) notes.push(`[${escapeText(String(file).split("/").pop())}](${linkTarget(file)})`);
   if (entry.link) {
     // Si el video ya está en la carpeta (bajado antes con yt-dlp), no hace falta el aviso.
     const pending = files.some((file) => MEDIA.test(file)) ? "" : " (se baja aparte, con yt-dlp)";

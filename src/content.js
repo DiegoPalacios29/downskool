@@ -7,8 +7,13 @@
 //     metadata.videoId (o videoIds) indica un video nativo de Skool y
 //     metadata.videoLink / videoLinksData un video externo (YouTube, Loom...).
 //     metadata.desc es el texto de la lección y metadata.resources sus adjuntos.
+//     Un adjunto subido a Skool no trae enlace: se pide uno temporal a la API
+//     (POST https://api2.skool.com/files/<id>/download-url), como hace la página.
 //   - allCourses: en la portada del Classroom, la lista de cursos de la comunidad.
-//     Cada uno se abre en /<comunidad>/classroom/<name>.
+//     Cada uno se abre en /<comunidad>/classroom/<name>. Un curso al que se tiene
+//     acceso trae metadata.hasAccess = 1; uno bloqueado no trae ese campo, y su
+//     condición va en minAccessLevel (nivel necesario), lockFreeTrial (no disponible
+//     durante la prueba gratuita) y minTier (suscripción necesaria).
 //   - video: el video nativo de la lección abierta (?md=<id>), con
 //     { id, playbackId, playbackToken, status }. El stream es
 //     https://stream.video.skool.com/<playbackId>.m3u8?token=<playbackToken>
@@ -123,6 +128,7 @@
 
     // Las lecciones sin video (source null) también se listan: pueden traer texto.
     return {
+      id: (tree && tree.course && tree.course.id) || null,
       course: course || String(fallbackTitle || "").replace(/\s*[|·-]\s*Skool\s*$/i, ""),
       lessons,
     };
@@ -130,23 +136,47 @@
 
   // ---------- cursos de la comunidad ----------
 
-  // Cursos que se ven desde esta página: [{ id, title, locked, urls }]. `urls` son
-  // las direcciones candidatas del curso; openCourse se queda con la que funcione.
+  /**
+   * Si un curso de la lista está bloqueado, según sus datos.
+   * @returns {{ locked: boolean, reason: string, unknown: boolean }}  unknown: los
+   *   datos no dicen si hay acceso (habrá que comprobarlo abriendo el curso).
+   */
+  function courseLock(meta) {
+    if (meta.hasAccess) return { locked: false, reason: "", unknown: false };
+    const why = [];
+    const level = Number(meta.minAccessLevel) || 0;
+    if (level > 0) why.push(`se desbloquea en el nivel ${level}`);
+    if (meta.minTier) why.push("requiere una suscripción superior");
+    if (meta.lockFreeTrial) why.push("no disponible durante la prueba gratuita");
+    // Bloqueado si trae una condición o dice expresamente que no hay acceso. Si no
+    // trae ni el campo de acceso ni condición alguna, no se sabe: se comprobará.
+    if (why.length > 0 || meta.hasAccess === 0) return { locked: true, reason: why.join("; ") || "aún no tienes acceso", unknown: false };
+    return { locked: false, reason: "", unknown: true };
+  }
+
+  // Cursos que se ven desde esta página: [{ id, title, locked, reason, unknown, urls }].
+  // `urls` son las direcciones candidatas del curso; openCourse se queda con la que funcione.
   function listCourses(data) {
     const props = propsOf(data);
     const group = location.pathname.split("/").filter(Boolean)[0] || "";
     const base = `${location.origin}/${group}/classroom/`;
     const out = [];
-    const add = (unit) => {
+    // `trusted`: los datos vienen de la lista de cursos de la portada, donde se sabe
+    // cómo marca Skool el acceso (que falte el campo significa bloqueado). En otro
+    // caso solo cuenta un "sin acceso" expreso; si falta el dato, se comprobará.
+    const add = (unit, trusted) => {
       const meta = (unit && unit.metadata) || {};
       if (!unit || typeof unit.id !== "string" || !meta.title || out.some((c) => c.id === unit.id)) return;
       const slugs = [unit.name, unit.id].filter((s, i, all) => typeof s === "string" && /^[\w-]+$/.test(s) && all.indexOf(s) === i);
-      out.push({ id: unit.id, title: meta.title, locked: meta.hasAccess === 0, urls: slugs.map((s) => base + s) });
+      const lock = trusted ? courseLock(meta)
+        : meta.hasAccess === 0 ? { locked: true, reason: "aún no tienes acceso", unknown: false }
+          : { locked: false, reason: "", unknown: !meta.hasAccess };
+      out.push({ id: unit.id, title: meta.title, ...lock, urls: slugs.map((s) => base + s) });
     };
     if (Array.isArray(props.allCourses)) {
-      for (const entry of props.allCourses) add((entry && entry.course) || entry);
+      for (const entry of props.allCourses) add((entry && entry.course) || entry, true);
     } else {
-      for (const obj of walk(props)) if (obj.unitType === "course") add(obj);
+      for (const obj of walk(props)) if (obj.unitType === "course") add(obj, false);
     }
     if (out.length || !group) return out;
 
@@ -156,7 +186,7 @@
       const slug = url.pathname.split("/").filter(Boolean)[2];
       const title = (a.textContent || "").trim().split("\n")[0].trim().slice(0, 120);
       if (!slug || !title || out.some((c) => c.urls[0] === base + slug)) continue;
-      out.push({ id: null, title, locked: false, urls: [base + slug] });
+      out.push({ id: null, title, locked: false, reason: "", unknown: true, urls: [base + slug] });
     }
     return out;
   }
@@ -185,6 +215,29 @@
       }
     }
     return { course: "", lessons: [], error };
+  }
+
+  /**
+   * Comprueba si de un curso se puede descargar algo, abriéndolo.
+   * @returns {Promise<{ state: "empty"|"check"|"unknown", checks?: string[] }>}
+   *   empty: el curso se abrió y no tiene lecciones a las que se tenga acceso;
+   *   check: direcciones de su primer y su último video nativo, para ver si Skool
+   *   las entrega; unknown: no se pudo abrir o no se puede saber así.
+   */
+  async function probeCourse(urls, id, title) {
+    const course = await openCourse(urls, id, title);
+    if (course.error) return { state: "unknown" }; // no se pudo leer: no es lo mismo que bloqueado
+    const open = (course.lessons || []).filter((lesson) => !lesson.locked);
+    if (!open.length) return { state: "empty" };
+    const native = open.filter((lesson) => lesson.source === "Skool");
+    const checks = [];
+    // Dos lecciones, por si alguna tiene una restricción propia.
+    for (const lesson of [...new Set([native[0], native[native.length - 1]])].filter(Boolean)) {
+      const data = await fetchNextData(lessonUrl(lesson.id, course.url));
+      const media = mediaFrom(data, lesson.id);
+      if (media.urls.length) checks.push(media.urls[0]);
+    }
+    return checks.length ? { state: "check", checks } : { state: "unknown" };
   }
 
   // ---------- video de una lección ----------
@@ -243,6 +296,33 @@
     };
   }
 
+  // Enlace temporal para bajar un archivo subido a Skool. Es lo que pide la
+  // página al pulsar un adjunto; la respuesta es la dirección, como texto o JSON.
+  async function fileUrl(fileId) {
+    if (!/^[\w-]{6,}$/.test(String(fileId || ""))) throw new Error("identificador de archivo no válido");
+    const res = await fetch(`https://api2.skool.com/files/${encodeURIComponent(fileId)}/download-url?expire=28800`, {
+      method: "POST", credentials: "include",
+    });
+    if (!res.ok) throw new Error(`Skool respondió ${res.status} al pedir el archivo`);
+    const body = (await res.text()).trim();
+    let url = body;
+    try {
+      // Si es JSON, la dirección es el primer texto https que traiga, esté donde esté.
+      const data = JSON.parse(body);
+      url = "";
+      for (const value of walk({ data })) {
+        const found = Object.values(value).find((v) => typeof v === "string" && /^https:\/\//.test(v));
+        if (found) {
+          url = found;
+          break;
+        }
+      }
+      if (!url && typeof data === "string") url = data;
+    } catch { /* la respuesta es la dirección tal cual */ }
+    if (!/^https:\/\/[^\s]+$/.test(String(url))) throw new Error("Skool no devolvió el enlace del archivo");
+    return String(url);
+  }
+
   // `base` es la dirección del curso (por defecto, la página abierta).
   function lessonUrl(lessonId, base) {
     const url = new URL(base || location.href);
@@ -271,6 +351,18 @@
       openCourse(msg.urls, msg.id, msg.title)
         .then(sendResponse)
         .catch((err) => sendResponse({ course: "", lessons: [], error: err.message || String(err) }));
+      return true;
+    }
+    if (msg.type === "probe-course") {
+      probeCourse(msg.urls, msg.id, msg.title)
+        .then(sendResponse)
+        .catch(() => sendResponse({ state: "unknown" }));
+      return true;
+    }
+    if (msg.type === "file-url") {
+      fileUrl(msg.fileId)
+        .then((url) => sendResponse({ ok: true, url }))
+        .catch((err) => sendResponse({ ok: false, error: err.message || String(err) }));
       return true;
     }
     if (msg.type === "resolve-lesson") {

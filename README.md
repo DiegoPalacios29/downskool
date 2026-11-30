@@ -20,6 +20,8 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   que caduque el enlace de un video a medias: esa lección dará error y basta repetirla.
 - **Todos los cursos:** en la portada del *Classroom* el panel lista los cursos de la
   comunidad; marcas los que quieras y se descargan uno tras otro, cada uno en su carpeta.
+  Los cursos bloqueados salen tachados, sin casilla y con el motivo en rojo (por ejemplo,
+  «se desbloquea en el nivel 4»): downskool solo descarga contenido al que ya tienes acceso.
 - **Índice del curso:** al terminar (o al cancelar, con lo que se alcanzó a bajar) se crea
   `00 - Índice.md` en la carpeta del curso, con los módulos y lecciones en orden y enlaces
   al video y al texto de cada una. Si repites la descarga, el índice se reemplaza (en una
@@ -32,6 +34,13 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
 - **Texto de la lección:** junto a cada video se guarda un `.md` con lo que el creador
   escribió debajo (explicación, enlaces, prompts) y la lista de recursos adjuntos. Las
   lecciones que solo tienen texto también aparecen en la lista, con la etiqueta *Texto*.
+- **Adjuntos:** se descargan los archivos de cada lección (PDF, plantillas, `.json`...) y
+  las imágenes de su texto, y el `.md` los enlaza. Los enlaces a páginas (Notion, Drive, un
+  sitio web) se quedan como enlaces, y los programas (`.exe`, `.bat`...) no se bajan solos.
+  Si Skool no entrega algún archivo, la cola lo dice y el `.md` lo deja indicado.
+- **Una carpeta por lección:** cada lección en su carpeta, con su video, su texto y sus
+  adjuntos: `<Curso>/01 - <Módulo>/01 - <Lección>/`. Si la desactivas, todo va junto y
+  los adjuntos llevan delante el nombre de la lección.
 - **YouTube:** se prepara el comando de [yt-dlp](https://github.com/yt-dlp/yt-dlp)
   (gratuito) con el mismo formato, calidad y carpeta, listo para copiar y pegar.
 - **Modo lección:** si un video no aparece en la lista, reprodúcelo unos segundos. La
@@ -94,7 +103,7 @@ Para actualizar: `git pull` en la carpeta y el botón **Recargar** de la extensi
 ## Desarrollo
 
 ```bash
-npm test         # pruebas del lector HLS, yt-dlp, Wistia, destino, texto de lecciones e índice
+npm test         # pruebas del lector HLS, yt-dlp, Wistia, destino, texto, adjuntos e índice
 npm run vendor   # regenera src/vendor/mediabunny.bundle.mjs
 npm run zip      # genera downskool.zip para distribuir
 ```
@@ -112,6 +121,7 @@ Estructura:
 - `src/lessontext.js`: convierte el texto de una lección a Markdown.
 - `src/lessons.js`: numeración de las lecciones y elementos de la cola.
 - `src/courseindex.js`: índice del curso y documento con todo el texto.
+- `src/attachments.js`: qué adjuntos se descargan y con qué nombre.
 - `src/convert.mjs`: conversión de formatos y unión de video + audio con mediabunny.
 - `src/hls.js`: lector de listas HLS (master y media, fMP4, rangos de bytes, calidad).
 - `src/ytdlp.js`: comandos de yt-dlp.
@@ -124,9 +134,12 @@ Skool es una app Next.js y cada página trae sus datos en `<script id="__NEXT_DA
 - `props.pageProps.course` es el árbol del curso. Las lecciones tienen `unitType: "module"`;
   `metadata.videoId` indica un video nativo y `metadata.videoLink` uno externo.
   `metadata.desc` es el texto de la lección (`[v2]` + JSON del editor, o texto plano) y
-  `metadata.resources` sus archivos y enlaces adjuntos.
+  `metadata.resources` sus archivos y enlaces adjuntos. Un archivo subido a Skool no
+  trae enlace: se pide uno temporal con `POST https://api2.skool.com/files/<id>/download-url`.
 - En la portada del Classroom, `props.pageProps.allCourses` es la lista de cursos; cada uno
-  se abre en `/<comunidad>/classroom/<name>`.
+  se abre en `/<comunidad>/classroom/<name>`. Un curso al que tienes acceso trae
+  `metadata.hasAccess: 1`; uno bloqueado no trae ese campo, y su condición va en
+  `minAccessLevel` (nivel), `lockFreeTrial` (prueba gratuita) y `minTier` (suscripción).
 - Al abrir una lección (`?md=<id>`), `props.pageProps.video` trae `playbackId` y
   `playbackToken`, y el stream es
   `https://stream.video.skool.com/<playbackId>.m3u8?token=<playbackToken>`.
