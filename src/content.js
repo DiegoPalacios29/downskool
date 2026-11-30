@@ -134,6 +134,41 @@
     };
   }
 
+  // ---------- comunidad ----------
+
+  // Nombre corto de la comunidad en la dirección: skool.com/<comunidad>/classroom...
+  const communitySlug = () => (location.pathname.split("/")[1] || "").toLowerCase();
+
+  /**
+   * Nombre de la comunidad de Skool, para la carpeta que agrupa sus cursos. En los
+   * datos de la página, la comunidad es el objeto cuyo nombre corto coincide con el
+   * de la dirección. Si no aparece, se usa ese nombre corto, con espacios y mayúsculas.
+   */
+  function communityName(data, slug = communitySlug()) {
+    const shown = (group) => {
+      const meta = group && typeof group === "object" && group.metadata;
+      const name = meta && (meta.displayName || meta.display_name);
+      return typeof name === "string" && name.trim() ? name.trim() : "";
+    };
+    const props = propsOf(data);
+    // Si los datos traen el nombre corto de su comunidad, tiene que ser el de la
+    // dirección (al cambiar de comunidad sin recargar, los datos pueden ser de la anterior).
+    const matches = (group) => !slug || typeof group.name !== "string" || group.name.toLowerCase() === slug;
+    for (const key of ["currentGroup", "group"]) {
+      const name = shown(props[key]);
+      if (name && matches(props[key])) return name;
+    }
+    if (slug) {
+      for (const obj of walk(props)) {
+        if (typeof obj.name === "string" && obj.name.toLowerCase() === slug && shown(obj)) return shown(obj);
+      }
+    }
+    // Sin el dato: el nombre de la dirección, pero solo en las páginas de cursos de
+    // una comunidad (en /settings o /discovery no hay comunidad).
+    if (location.pathname.split("/")[2] !== "classroom") return "";
+    return slug.split("-").filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(" ");
+  }
+
   // ---------- cursos de la comunidad ----------
 
   /**
@@ -342,7 +377,13 @@
           } catch (err) {
             console.warn("downskool: no se pudo leer la lista de cursos", err);
           }
-          sendResponse({ ...course, courses });
+          let community = "";
+          try {
+            community = communityName(data);
+          } catch (err) {
+            console.warn("downskool: no se pudo leer el nombre de la comunidad", err);
+          }
+          sendResponse({ ...course, courses, community });
         })
         .catch((err) => sendResponse({ course: "", lessons: [], courses: [], error: String(err) }));
       return true;

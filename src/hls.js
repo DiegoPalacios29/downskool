@@ -55,6 +55,22 @@ function parseMaster(text, baseUrl) {
   return variants;
 }
 
+// Pistas de subtítulos de una lista maestra (#EXT-X-MEDIA:TYPE=SUBTITLES). Cada una
+// apunta a otra lista con los trozos del texto, en WebVTT.
+function parseSubtitles(text, baseUrl) {
+  const tracks = [];
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith("#EXT-X-MEDIA:")) continue;
+    const a = parseAttributes(line);
+    if (a.TYPE !== "SUBTITLES" || !a.URI) continue;
+    tracks.push({
+      uri: resolve(a.URI, baseUrl), language: a.LANGUAGE || "", name: a.NAME || "", isDefault: a.DEFAULT === "YES", forced: a.FORCED === "YES",
+    });
+  }
+  return tracks;
+}
+
 // Elige la variante a descargar.
 // - quality: "best" o la altura máxima en píxeles (1080, 720, 480, 360).
 // - audioOnly: solo hace falta el audio. Si viene aparte, basta cualquier variante
@@ -108,6 +124,6 @@ function parseMedia(text, baseUrl) {
   return { segments, init, encrypted, format };
 }
 
-const DownskoolHLS = { parseAttributes, parseMaster, parseMedia, isMaster, pickVariant };
+const DownskoolHLS = { parseAttributes, parseMaster, parseSubtitles, parseMedia, isMaster, pickVariant };
 if (typeof module !== "undefined") module.exports = DownskoolHLS;
 else self.DownskoolHLS = DownskoolHLS;

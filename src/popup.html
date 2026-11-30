@@ -44,11 +44,21 @@
     </label>
     <p id="dest-hint" class="muted small" hidden></p>
     <label class="check"><input type="checkbox" id="text" checked /> Guardar también el texto de cada lección</label>
+    <label class="check" id="community-row" hidden title="Los cursos de esta comunidad van juntos, dentro de una carpeta con su nombre"><input type="checkbox" id="community" checked /> <span id="community-label">Carpeta de la comunidad</span></label>
     <label class="check" title="Los archivos de cada lección (PDF, plantillas...) y las imágenes de su texto"><input type="checkbox" id="attachments" checked /> Descargar los adjuntos de cada lección</label>
     <label class="check" title="Cada lección en su carpeta, con su video, su texto y sus adjuntos"><input type="checkbox" id="folders" checked /> Una carpeta por lección</label>
     <label class="check" title="Al repetir una descarga, no vuelve a bajar los videos y adjuntos que ya están en la carpeta"><input type="checkbox" id="skip" checked /> Saltar lo que ya está descargado</label>
     <label class="check"><input type="checkbox" id="index" checked /> Crear el índice del curso</label>
     <label class="check" title="Un solo archivo con el texto de todas las lecciones, para leerlo de corrido"><input type="checkbox" id="fulltext" /> Juntar todo el texto en un documento</label>
+    <label class="check" title="Los subtítulos del video, como texto. Solo si el video los trae: downskool no transcribe el audio"><input type="checkbox" id="transcript" /> Guardar la transcripción (si el video trae subtítulos)</label>
+    <label class="field" id="transcript-row" hidden>Formato de la transcripción
+      <select id="transcript-format">
+        <option value="txt">Texto (.txt)</option>
+        <option value="md">Markdown (.md)</option>
+        <option value="srt">Subtítulos (.srt)</option>
+        <option value="vtt">Subtítulos (.vtt)</option>
+      </select>
+    </label>
   </section>
 
   <section id="course" hidden>

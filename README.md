@@ -13,7 +13,7 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
 - **Calidad:** máxima, 1080p, 720p, 480p o 360p (la más cercana sin pasarse).
 - **Cola de descargas:** se abre una pestaña que baja los videos, con el progreso y el
   estado de cada lección. Se guardan por módulo:
-  `Descargas/<Curso>/01 - <Módulo>/01 - <Lección>.mp4`.
+  `Descargas/<Comunidad>/<Curso>/01 - <Módulo>/01 - <Lección>.mp4`.
 - **A la vez:** baja 1, 2 o 3 lecciones al mismo tiempo.
 - **Pausar y cancelar:** la cola se puede pausar y reanudar, o cancelar. Al cancelar no
   quedan archivos a medias y lo ya descargado se conserva. Una pausa larga puede hacer
@@ -31,7 +31,8 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   diminuto para saber dónde está tu carpeta de Descargas. Si no se puede abrir una
   lección para revisar su texto y sus adjuntos, se avisa en vez de darla por buena.
   Al terminar, **Reintentar lo que falló** vuelve a intentar solo las lecciones con
-  error, canceladas, sin revisar o con algún adjunto pendiente. De cada una no se vuelve
+  error, canceladas, sin revisar o con algún adjunto o transcripción pendiente. De cada
+  una no se vuelve
   a bajar lo que el intento anterior ya guardó, el índice conserva lo de las demás y, si
   cerraste la pestaña de Skool, basta con tener otra abierta.
 - **Índice del curso:** al terminar (o al cancelar, con lo que se alcanzó a bajar) se crea
@@ -40,6 +41,28 @@ los videos de los cursos de [Skool](https://www.skool.com) **a los que ya tienes
   carpeta elegida conserva los enlaces a lo que ya estaba descargado).
 - **Todo el texto en un documento:** opcional; `00 - Texto completo.md` reúne el texto de
   todas las lecciones del curso, también de las que no descargues en esa ocasión.
+- **Transcripción (opcional):** marca *Guardar la transcripción* y elige el formato:
+  texto (`.txt`), Markdown (`.md`) o subtítulos (`.srt`, `.vtt`). downskool guarda los
+  subtítulos que trae el propio video: si el video no tiene subtítulos, no hay
+  transcripción (no se transcribe el audio). El texto queda como
+  `<Lección> - transcripción.txt` y los subtítulos con el mismo nombre que el video, para
+  que el reproductor los cargue solo. Funciona con el video propio de Skool; los de
+  YouTube, Vimeo, Loom o Wistia no la traen por esta vía.
+- **Carpeta de la comunidad:** los cursos de una misma comunidad de Skool van juntos,
+  dentro de una carpeta con su nombre: `<Destino>/<Comunidad>/<Curso>/…`. Se puede
+  desactivar en el panel. Si ya tenías cursos descargados sueltos en una carpeta elegida,
+  muévelos dentro de la carpeta de la comunidad para que **Saltar lo ya descargado** los
+  reconozca. En Descargas no sirve moverlos (ahí se reconocen por el historial del
+  navegador, que recuerda la ruta original): para esos cursos, desmarca la casilla.
+- **Adjuntos que quedan en Descargas:** para guardar un archivo en la carpeta elegida,
+  downskool tiene que poder leerlo, y hay servidores que no lo permiten (por ejemplo, un
+  `.zip` alojado en el sitio de quien creó el curso). En ese caso lo baja el navegador,
+  que solo sabe guardar en Descargas. Al terminar, la página ofrece **Traerlos a la
+  carpeta**: te pide permiso solo para esos servidores, guarda los archivos en la carpeta
+  del curso y borra la copia de Descargas (solo el archivo, y solo si el que guardó en la
+  carpeta tiene el mismo tamaño; la carpeta vacía que queda en Descargas la puedes borrar
+  tú). El permiso queda dado para las próximas veces. Si ni con permiso se pueden leer,
+  se quedan en Descargas y la página lo dice.
 - **Guardar en:** una subcarpeta de Descargas (escribe su nombre, p. ej. `Cursos`) o
   cualquier otra carpeta del disco (pega su ruta, p. ej.
   `C:\Users\tú\Documents\Cursos`). Ver [Carpeta de destino](#carpeta-de-destino).
@@ -165,6 +188,7 @@ Estructura:
 - `src/convert.mjs`: conversión de formatos y unión de video + audio con mediabunny.
 - `src/hls.js`: lector de listas HLS (master y media, fMP4, rangos de bytes, calidad).
 - `src/ytdlp.js`: comandos de yt-dlp.
+- `src/captions.js`: transcripción a partir de los subtítulos del video (WebVTT).
 - `src/vendor/`: librerías incluidas (ver [su README](src/vendor/README.md)).
 
 ### Cómo encuentra los videos
