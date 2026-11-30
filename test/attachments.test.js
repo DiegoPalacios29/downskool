@@ -74,15 +74,21 @@ test("solo se guardan solos los tipos permitidos", () => {
   // Lo que va tras el último punto es la extensión, por larga o rara que sea.
   for (const bad of [
     "config.application-reference-ms", "enlace.appref-ms", "panel.settingcontent-ms", "tema.themepack", "x.search-connector-ms",
-    "datos.xml", "plano.svg", "Sr. Instalador", "informe.pdf.docm", "macro.docm", "hoja.xlsm", "yt-dlp.conf",
-    "manual‮fdp.exe", "oculto​.pdf",
+    "datos.xml", "plano.svg", "informe.pdf.docm", "macro.docm", "hoja.xlsm", "yt-dlp.conf",
+    "manual\u202efdp.exe", "oculto\u200b.pdf", "programa.exe ", "programa.exe. ", "programa.exe\u00a0",
   ]) {
-    assert.equal(isSafeName(bad), false, bad);
+    assert.equal(isSafeName(bad), false, JSON.stringify(bad));
   }
+  // Un punto dentro del título no es una extensión: tras él queda texto con espacios.
+  for (const ok of ["1. Bienvenida", "Ejercicios semana 1. Introducción", "Notas del Sr. Pérez", "v2.0 final", "03 - Clase 1.2 Intro - adjunto 1", "Equipo \u{1F468}\u200d\u{1F4BB}.pdf"]) {
+    assert.equal(isSafeName(ok), true, ok);
+  }
+  // Los emojis compuestos (con su "unidor" invisible) quedan enteros.
+  assert.equal(cleanFileName("Equipo \u{1F468}\u200d\u{1F4BB}.pdf"), "Equipo \u{1F468}\u200d\u{1F4BB}.pdf");
   // Nombres reservados por Windows y caracteres invisibles se limpian al dar el nombre.
   assert.equal(cleanFileName("CON.pdf"), "_CON.pdf");
   assert.equal(cleanFileName("nul"), "_nul");
-  assert.equal(cleanFileName("Manual‮​.pdf"), "Manual.pdf");
+  assert.equal(cleanFileName("Manual\u202e\u200b.pdf"), "Manual.pdf");
   // Un programa subido con título de documento: el nombre final manda.
   assert.equal(isSafeName(attachmentName({ title: "Manual" }, "https://x.com/f/abc.exe", 1)), false);
   assert.equal(isSafeName(attachmentName({ title: "Manual.pdf" }, "https://x.com/f/abc.exe", 1)), false);

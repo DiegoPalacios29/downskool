@@ -21,7 +21,7 @@ test("formatos de audio y limpieza de comillas y %", () => {
   assert.deepEqual(ytdlpFormatArgs("mp3"), ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0"]);
   assert.deepEqual(ytdlpFormatArgs("wav").slice(-2), ["--audio-format", "wav"]);
   assert.deepEqual(ytdlpFormatArgs("mp4", "best"), ["-S", "vcodec:h264,res,acodec:aac", "--merge-output-format", "mp4"]);
-  const cmd = ytdlpCommand({ url: "https://youtu.be/x", output: "Clase 100% real", format: "m4a" });
+  const cmd = ytdlpCommand({ url: "https://youtu.be/x", output: "Clase 100 real", format: "m4a" });
   assert.match(cmd, /-o "Clase 100 real\.%\(ext\)s"/);
   assert.match(cmd, /-P "~\/Downloads"/);
 });
@@ -174,7 +174,19 @@ test("en la carpeta del curso no puede haber un adjunto que cmd tome por un prog
 test("la línea para copiar y pegar sigue las mismas reglas que el .bat", () => {
   const base = { format: "mp4", quality: "best", dir: "C:\\Users\\ana\\Downloads" };
   // Símbolos que una terminal sustituye dentro de comillas dobles: en el nombre se quitan...
-  const odd = "Curso/01 - x $(y) `z` %TEMP% $HOME w";
+  const odd = "Curso/01 - x $(y) `z` $HOME w";
+  // Lo que no se puede escribir sin riesgo entre comillas dobles no se "limpia": no hay línea.
+  // Vale para el nombre, para la carpeta y para las comillas tipográficas, que PowerShell
+  // trata como comillas normales.
+  for (const risky of ["Curso/01 - 100% real", "Curso/01 - %TEMP%", "Curso/01 - \u201ccita\u201d", "Curso/01 - \u2018x\u2019", "Curso/01 - \u201ex"]) {
+    assert.equal(ytdlpCommand({ ...base, url: "https://youtu.be/aaaaaaaaaaa", output: risky }), null, risky);
+    assert.ok(ytdlpCommand({ ...base, shell: "posix", url: "https://youtu.be/aaaaaaaaaaa", output: risky }), risky);
+  }
+  for (const dir of ["C:\\Cursos 100%", "C:\\Cursos $x", "C:\\Cursos \u201cmíos\u201d", "C:\\Cursos `x`"]) {
+    assert.equal(ytdlpCommand({ ...base, dir, url: "https://youtu.be/aaaaaaaaaaa", output: "01 - x" }), null, dir);
+  }
+  // En el .bat (que corre en el Símbolo del sistema) las comillas tipográficas son texto normal.
+  assert.ok(ytdlpBatch({ videos: [{ title: "x", url: "https://youtu.be/aaaaaaaaaaa", output: "01 - \u201ccita\u201d" }] }).text.includes('-o "01 - \u201ccita\u201d.%%(ext)s"'));
   // (Una ruta con comillas o saltos de línea ni siquiera da línea.)
   for (const broken of ['Curso/01 "q"', "Curso/01\r\nx"]) assert.equal(ytdlpCommand({ ...base, url: "https://youtu.be/aaaaaaaaaaa", output: broken }), null);
   for (const shell of ["cmd", "posix"]) {

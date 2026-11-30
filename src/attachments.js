@@ -21,7 +21,10 @@ const PAGE_EXT = new Set(["html", "htm", "php", "asp", "aspx", "jsp"]);
 const MIME_EXT = {
   "application/pdf": "pdf", "application/zip": "zip", "application/json": "json", "text/csv": "csv",
   "text/plain": "txt", "text/markdown": "md", "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif",
-  "image/webp": "webp", "audio/mpeg": "mp3", "video/mp4": "mp4",
+  "image/webp": "webp", "audio/mpeg": "mp3", "video/mp4": "mp4", "application/x-zip-compressed": "zip",
+  "application/msword": "doc", "application/vnd.ms-excel": "xls", "application/vnd.ms-powerpoint": "ppt",
+  "application/epub+zip": "epub", "audio/wav": "wav", "audio/x-wav": "wav", "audio/mp4": "m4a", "video/quicktime": "mov",
+  "video/webm": "webm",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
@@ -70,9 +73,10 @@ function asciiName(name, empty = "archivo") {
 // Nombre de archivo válido en Windows, macOS y Linux. Si hay que acortarlo se
 // conserva la extensión, y nunca termina en punto, espacio ni guion.
 // Caracteres invisibles o que cambian el sentido del texto: pueden disfrazar un nombre.
-const HIDDEN = /[\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+// (No el "unidor" U+200D ni U+200C: forman parte de emojis compuestos y de algunas escrituras.)
+const HIDDEN = /[\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 // (Para comprobar, sin "g": una expresión global recuerda dónde se quedó entre llamadas.)
-const HAS_HIDDEN = /[\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
+const HAS_HIDDEN = /[\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
 // Nombres que Windows reserva para dispositivos (CON, NUL, COM1...).
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
 
@@ -119,12 +123,14 @@ function isSafeName(name) {
   // Lo que va tras el último punto es la extensión, tenga el largo y los símbolos que
   // tenga. Solo vale si no hay punto, si es de un tipo permitido, o si son solo cifras
   // (un final como ".0" o ".5" es parte del título: "Plantilla v2.0").
+  // Si tras el punto queda texto con espacios ("1. Bienvenida", "Notas del Sr. Pérez"), es
+  // parte del título: el sistema no lo abre como ningún tipo de archivo.
   const allowed = (n) => {
-    const text = String(n);
+    const text = String(n).replace(/[.\s]+$/, ""); // el sistema ignora puntos y espacios finales
     const dot = text.lastIndexOf(".");
     if (dot < 0) return true;
     const ext = text.slice(dot + 1).toLowerCase();
-    return /^\d+$/.test(ext) || FILE_EXT.has(ext) || IMAGE_EXT.has(ext);
+    return /\s/.test(ext) || /^\d+$/.test(ext) || FILE_EXT.has(ext) || IMAGE_EXT.has(ext);
   };
   return !!name && !HAS_HIDDEN.test(String(name)) && allowed(name) && allowed(asciiName(name));
 }

@@ -255,7 +255,16 @@ async function courseBlocked(tabId, course) {
     sure = true;
   } else if (probe && probe.state === "check" && probe.checks && probe.checks.length) {
     const answers = [];
-    for (const url of probe.checks) {
+    // Solo se comprueban videos del propio reproductor de Skool (la dirección sale de los datos del curso).
+    const own = (url) => {
+      try {
+        const parsed = new URL(url);
+        return parsed.protocol === "https:" && /(^|\.)(skool\.com|mux\.com)$/.test(parsed.hostname);
+      } catch {
+        return false;
+      }
+    };
+    for (const url of probe.checks.filter(own)) {
       const res = await fetch(url, { credentials: "omit" }).catch(() => null);
       answers.push(res ? res.status : 0);
       if (res && res.body) res.body.cancel().catch(() => {});
