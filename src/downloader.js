@@ -133,6 +133,53 @@ function webUrl(url) {
   return parsed.href;
 }
 
+// ---------- tiempos máximos ----------
+// Ninguna espera es infinita: una pestaña en reposo o una conexión colgada no pueden
+// dejar la cola parada. (Las pruebas acortan estos tiempos con DOWNSKOOL_TIMING.)
+const TIMING = {
+  ask: 60000,     // respuesta de la pestaña de Skool
+  reload: 45000,  // recarga de la pestaña de Skool
+  fetch: 120000,  // una petición corta entera, o las cabeceras de una larga
+  idle: 120000,   // sin recibir datos en una descarga larga
+  stall: 180000,  // sin ningún avance: se avisa en la página
+  awake: 240000,  // cada cuánto se renueva el "no dormirse" de la pestaña de Skool
+  ...(self.DOWNSKOOL_TIMING || {}),
+};
+
+const after = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+
+// Cede el paso al navegador en mitad de un trabajo largo, para que la página no se
+// quede "sin responder". (No con un temporizador: en segundo plano el navegador los retrasa.)
+const breathe = () => new Promise((resolve) => {
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => resolve();
+  channel.port2.postMessage(0);
+});
+
+// Señal que corta una petición si se cancela la cola o si pasa `ms` sin terminar.
+function limited(ms) {
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), ms);
+  const signal = AbortSignal.any ? AbortSignal.any([control.aborter.signal, timeout.signal]) : control.aborter.signal;
+  return { signal, expired: () => timeout.signal.aborted, done: () => clearTimeout(timer) };
+}
+
+// Lee el siguiente trozo de una descarga; si pasan TIMING.idle sin datos, se da por cortada.
+const IDLE = Symbol("sin datos");
+async function readStep(reader, host) {
+  let timer;
+  const idle = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(IDLE), TIMING.idle);
+  });
+  try {
+    const step = await Promise.race([reader.read(), idle]);
+    if (step === IDLE) throw new Error(`se cortó la descarga de ${host} (sin datos durante ${Math.round(TIMING.idle / 1000)} s)`);
+    return step;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function fatalHttp(url, res) {
   // 403: casi siempre, no tienes acceso a esa lección (curso bloqueado). Un token
   // caducado suele dar 401/410, aunque Skool a veces también responde 403.
@@ -149,9 +196,11 @@ async function fetchWithRetry(url, { range, as = "bytes", init = {} } = {}, trie
   webUrl(url);
   for (let attempt = 1; ; attempt++) {
     await checkpoint();
+    let limit = null;
     try {
       // (`credentials` va al final: nada de lo que se pase en `init` puede cambiarlo.)
-      const res = await fetch(url, { signal: control.aborter.signal, ...init, headers, credentials: "omit" });
+      limit = limited(TIMING.fetch);
+      const res = await fetch(url, { ...init, headers, signal: limit.signal, credentials: "omit" });
       if (res.url) webUrl(res.url); // también el destino de una redirección
       if ([401, 403, 410].includes(res.status)) throw fatalHttp(url, res);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -161,18 +210,36 @@ async function fetchWithRetry(url, { range, as = "bytes", init = {} } = {}, trie
     } catch (err) {
       if (cancelled()) throw cancelError();
       if (err.fatal) throw err;
-      if (attempt >= tries) throw new Error(`no se pudo descargar ${new URL(url).hostname}: ${err.message}`);
+      const why = limit && limit.expired() ? `sin respuesta en ${Math.round(TIMING.fetch / 1000)} s` : err.message;
+      if (attempt >= tries) throw new Error(`no se pudo descargar ${new URL(url).hostname}: ${why}`);
       await new Promise((r) => setTimeout(r, 600 * attempt));
+    } finally {
+      if (limit) limit.done();
     }
   }
 }
 
 // Baja un archivo completo a memoria, con progreso (para convertirlo después).
+// Abre una descarga larga: las cabeceras tienen que llegar en TIMING.fetch; después, la
+// lectura se vigila trozo a trozo (readStep). Devuelve la respuesta.
+async function fetchHead(url) {
+  const limit = limited(TIMING.fetch);
+  try {
+    return await fetch(url, { credentials: "omit", signal: limit.signal });
+  } catch (err) {
+    if (limit.expired() && !cancelled()) throw new Error(`${new URL(url).hostname} no respondió en ${Math.round(TIMING.fetch / 1000)} s`);
+    throw err;
+  } finally {
+    // Con las cabeceras ya recibidas, el tiempo máximo deja de contar (el cuerpo puede tardar lo que haga falta).
+    limit.done();
+  }
+}
+
 async function fetchBlob(url, onProgress) {
   webUrl(url);
   await checkpoint();
   try {
-    const res = await fetch(url, { credentials: "omit", signal: control.aborter.signal });
+    const res = await fetchHead(url);
     if ([401, 403, 410].includes(res.status)) throw fatalHttp(url, res);
     if (!res.ok) throw new Error(`no se pudo descargar ${new URL(url).hostname}: HTTP ${res.status}`);
     const total = Number(res.headers.get("content-length")) || 0;
@@ -181,7 +248,14 @@ async function fetchBlob(url, onProgress) {
     let got = 0;
     for (;;) {
       await checkpoint();
-      const { done, value } = await reader.read();
+      let step;
+      try {
+        step = await readStep(reader, new URL(url).hostname);
+      } catch (err) {
+        reader.cancel().catch(() => {});
+        throw err;
+      }
+      const { done, value } = step;
       if (done) break;
       parts.push(value);
       got += value.byteLength;
@@ -265,13 +339,145 @@ function lessonCourseUrl(job, item) {
   return item.courseUrl || (outline && outline.url) || undefined;
 }
 
+// ---------- la pestaña de Skool ----------
+
+const NO_ANSWER = Symbol("sin respuesta");
+let waking = null; // recuperación en curso (una sola aunque fallen varias lecciones a la vez)
+
+/**
+ * La pestaña de Skool no contesta: el navegador la puso en reposo, se recargó la
+ * extensión o se cerró. Se busca una pestaña de Skool que siga abierta y se recarga
+ * (eso la despierta y vuelve a cargar en ella el código de la extensión).
+ */
+function wakeSkool(job) {
+  waking ||= (async () => {
+    try {
+      job.tabId = await skoolTab(job.tabId);
+      const loaded = new Promise((resolve) => {
+        const listener = (id, info) => {
+          if (id !== job.tabId || info.status !== "complete") return;
+          chrome.tabs.onUpdated.removeListener(listener);
+          resolve();
+        };
+        chrome.tabs.onUpdated.addListener(listener);
+        setTimeout(() => chrome.tabs.onUpdated.removeListener(listener), TIMING.reload + 1000);
+      });
+      await chrome.tabs.reload(job.tabId);
+      await Promise.race([loaded, after(TIMING.reload)]);
+      await after(1200); // el código de la extensión entra cuando la página termina de cargar
+      chrome.tabs.sendMessage(job.tabId, { type: "keep-awake", on: true }).catch(() => {});
+    } catch { /* no hay pestaña que recargar: el siguiente intento dirá que no responde */ } finally {
+      waking = null;
+    }
+  })();
+  return waking;
+}
+
+/**
+ * Pregunta algo a la pestaña de Skool. Si no contesta a tiempo, se la despierta y se
+ * pregunta una vez más. Devuelve la respuesta, o null si sigue sin contestar.
+ * @param {object} job
+ * @param {object} message
+ * @param {number} [wait]  tiempo máximo de espera, en milisegundos.
+ */
+async function askSkool(job, message, wait = TIMING.ask) {
+  for (let attempt = 1; ; attempt++) {
+    await checkpoint();
+    if (waking) await waking; // otra lección ya la está despertando
+    const answer = await Promise.race([
+      chrome.tabs.sendMessage(job.tabId, message).then((value) => (value === undefined ? NO_ANSWER : value), () => NO_ANSWER),
+      after(wait, NO_ANSWER),
+      whenCancelled.then(() => NO_ANSWER),
+    ]);
+    if (cancelled() && !finishing) throw cancelError();
+    if (answer !== NO_ANSWER) return answer;
+    if (attempt >= 2 || cancelled()) return null;
+    await wakeSkool(job);
+  }
+}
+
 // Pide a la pestaña de Skool los datos frescos de una lección: video y texto.
 async function fetchLesson(job, item) {
-  const res = await chrome.tabs.sendMessage(job.tabId, {
+  const res = await askSkool(job, {
     type: "resolve-lesson", lessonId: item.lessonId, courseUrl: lessonCourseUrl(job, item),
-  }).catch(() => ({ ok: false, error: "la pestaña de Skool se cerró o se recargó; vuelve a abrir el curso e inténtalo de nuevo" }));
+  });
+  if (!res) throw new Error("la pestaña de Skool no responde (se cerró, o el navegador la tiene en reposo); vuelve a abrir el curso e inténtalo de nuevo");
   if (!res.ok) throw new Error(res.error);
   return res;
+}
+
+// ---------- aviso si la cola no avanza ----------
+let lastProgress = Date.now();
+let working = false;
+
+/**
+ * Vigila que la cola avance. Si pasa un rato sin ningún cambio (y no está en pausa),
+ * lo dice en la página en vez de quedarse muda; y si el navegador llegó a pausar
+ * esta pestaña, lo cuenta al volver.
+ */
+function watchProgress() {
+  working = true;
+  lastProgress = Date.now();
+  const notice = (text) => {
+    $("notice").textContent = text;
+    $("notice").hidden = !text;
+  };
+  setInterval(() => {
+    if (!working || cancelled()) return;
+    const quiet = Date.now() - lastProgress;
+    if (control.waiting || quiet < TIMING.stall) {
+      if (!$("notice").dataset.paused) notice("");
+      return;
+    }
+    notice(`Lleva ${Math.round(quiet / 60000)} min sin avanzar. Si una descarga está colgada, se corta y se reintenta sola; ` +
+      "si no arranca, cancela y vuelve a lanzarla con «Saltar lo que ya está descargado» (sigue donde se quedó).");
+  }, Math.min(30000, TIMING.stall));
+  // El navegador puede pausar una pestaña en segundo plano; al volver, se dice cuánto duró.
+  let frozenAt = 0;
+  document.addEventListener("freeze", () => {
+    frozenAt = Date.now();
+  });
+  document.addEventListener("resume", () => {
+    if (!working || !frozenAt) return;
+    const minutes = Math.round((Date.now() - frozenAt) / 60000);
+    frozenAt = 0;
+    lastProgress = Date.now();
+    $("notice").dataset.paused = "1";
+    notice(`El navegador tuvo esta pestaña en reposo ${minutes ? `${minutes} min` : "un momento"}. Si alguna lección falló por eso, usa «Reintentar lo que falló» al terminar. ` +
+      "Para evitarlo, deja esta pestaña a la vista o añade skool.com a los sitios que Edge no pone en suspensión (edge://settings/system).");
+  });
+}
+
+/**
+ * Mientras dura el trabajo, se pide al navegador que no ponga en reposo esta pestaña
+ * ni la de Skool: una pestaña en reposo deja la cola parada. Las dos mantienen un
+ * "bloqueo web" (el navegador no congela una página que tiene uno) y quedan marcadas
+ * para que no se descarten. Devuelve la función que lo deshace al terminar.
+ */
+function stayAwake(job) {
+  let release = () => {};
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  if (navigator.locks) navigator.locks.request(`downskool-trabajo-${Date.now()}`, () => held).catch(() => {});
+  const mine = chrome.tabs.getCurrent().then((tab) => (tab ? tab.id : null), () => null);
+  const pin = (id, on) => {
+    if (Number.isInteger(id)) chrome.tabs.update(id, { autoDiscardable: !on }).catch(() => {});
+  };
+  mine.then((id) => pin(id, true));
+  const remind = () => {
+    pin(job.tabId, true);
+    chrome.tabs.sendMessage(job.tabId, { type: "keep-awake", on: true }).catch(() => {});
+  };
+  remind();
+  const timer = setInterval(remind, TIMING.awake);
+  return async () => {
+    clearInterval(timer);
+    release();
+    pin(await mine, false);
+    pin(job.tabId, false);
+    chrome.tabs.sendMessage(job.tabId, { type: "keep-awake", on: false }).catch(() => {});
+  };
 }
 
 // `lesson` es la respuesta de fetchLesson (o `lessonError` si falló).
@@ -433,7 +639,8 @@ async function downloadPlan(plan, onProgress) {
 
 // ---------- conversión y guardado ----------
 
-function transmuxToMp4(chunks) {
+// (Cede el paso cada pocos trozos: convertir un video largo de un tirón deja la página sin responder.)
+async function transmuxToMp4(chunks) {
   const transmuxer = new muxjs.mp4.Transmuxer({ keepOriginalTimestamps: false });
   const parts = [];
   let init = null;
@@ -441,9 +648,13 @@ function transmuxToMp4(chunks) {
     if (!init) init = new Uint8Array(seg.initSegment);
     parts.push(new Uint8Array(seg.data));
   });
-  for (const chunk of chunks) {
+  for (const [n, chunk] of chunks.entries()) {
     transmuxer.push(chunk);
     transmuxer.flush();
+    if (n % 4 === 3) {
+      await breathe();
+      await checkpoint();
+    }
   }
   if (!init || !parts.length) throw new Error("conversión vacía");
   return [init, ...parts];
@@ -768,9 +979,10 @@ async function pump(res, sink, onProgress) {
       await checkpoint();
       let step;
       try {
-        step = await reader.read();
+        step = await readStep(reader, new URL(res.url).hostname);
       } catch (err) {
-        throw cancelled() ? cancelError() : new Error(`se cortó la descarga de ${new URL(res.url).hostname} (${err.message})`);
+        if (cancelled()) throw cancelError();
+        throw /^se cortó/.test(err.message) ? err : new Error(`se cortó la descarga de ${new URL(res.url).hostname} (${err.message})`);
       }
       if (!step.done) {
         buffer.push(step.value);
@@ -801,7 +1013,7 @@ async function streamToFolder(url, relative, onProgress) {
   await checkpoint();
   let res;
   try {
-    res = await fetch(url, { credentials: "omit", signal: control.aborter.signal });
+    res = await fetchHead(url);
   } catch {
     if (cancelled()) throw cancelError();
     return null;
@@ -936,8 +1148,9 @@ async function finish(media, base, format, onProgress) {
   if (format === "mp4" && videoChunks && !audioChunks && container === "ts") {
     let parts = null;
     try {
-      parts = transmuxToMp4(videoChunks);
+      parts = await transmuxToMp4(videoChunks);
     } catch (err) {
+      if (err.cancelled) throw err;
       console.warn("downskool: mux.js no pudo convertir, se usa mediabunny", err);
     }
     if (parts) return { note: null, files: [await saveBlob(parts, `${base}.mp4`, "video/mp4")] };
@@ -967,7 +1180,7 @@ async function finish(media, base, format, onProgress) {
     if (videoChunks && container === "ts" && !/no tiene pista de audio/.test(err.message)) {
       console.warn("downskool: reintento vía mux.js", err);
       try {
-        result = await run(new Blob(transmuxToMp4(videoChunks)));
+        result = await run(new Blob(await transmuxToMp4(videoChunks)));
       } catch (err2) {
         if (err2.cancelled || cancelled()) throw cancelError();
         failure = err2;
@@ -1035,7 +1248,7 @@ async function saveUrl(url, placeFor, { fallback = true, existing = null } = {})
   await checkpoint();
   let res = null;
   try {
-    res = await fetch(url, { credentials: "omit", signal: control.aborter.signal });
+    res = await fetchHead(url);
   } catch {
     if (cancelled()) throw cancelError();
   }
@@ -1277,7 +1490,7 @@ async function saveExtras(job, item, lesson, base, result, skip, prior = []) {
       }
       let url = resource.url && DownskoolAttachments.looksLikeFile(resource.url) ? resource.url : "";
       if (!url && resource.fileId) {
-        const got = await chrome.tabs.sendMessage(job.tabId, { type: "file-url", fileId: resource.fileId }).catch(() => null);
+        const got = await askSkool(job, { type: "file-url", fileId: resource.fileId });
         if (!got || !got.ok) throw new Error((got && got.error) || "no se pudo pedir a Skool");
         url = got.url;
       }
@@ -1795,9 +2008,10 @@ async function readCourses(job) {
   const used = new Set(); // dos cursos con el mismo nombre se distinguen: "Curso (2)"
   for (const [n, course] of job.courses.entries()) {
     status(`Leyendo cursos… ${n + 1} de ${job.courses.length}: ${course.title}`);
-    const data = await chrome.tabs.sendMessage(job.tabId, {
+    // (Abrir un curso son varias páginas: se le da más tiempo.)
+    const data = await askSkool(job, {
       type: "open-course", urls: course.urls, id: course.id, title: course.title,
-    }).catch(() => null);
+    }, TIMING.ask * 2);
     if (!data || !data.lessons || !data.lessons.length) {
       skipped.push({
         title: course.title,
@@ -1843,6 +2057,9 @@ async function main() {
   if (job.courses || (job.items || []).every((item) => !item.lessonId || lessonCourseUrl(job, item))) {
     job.tabId = await skoolTab(job.tabId);
   }
+  // Que el navegador no ponga en reposo esta pestaña ni la de Skool mientras dura.
+  const sleepAgain = stayAwake(job);
+  watchProgress();
   lessonFolders = !!job.lessonFolders;
   if (job.courses) {
     $("name").textContent = `${job.courses.length} curso(s)`;
@@ -1938,6 +2155,7 @@ async function main() {
   const progress = new Array(total).fill(0);
   let finished = 0;
   const refresh = () => {
+    lastProgress = Date.now();
     $("bar").value = progress.reduce((sum, p) => sum + p, 0) / total;
     if (!cancelled()) status(`${control.waiting ? "En pausa" : "Descargando…"} ${finished} de ${total} lección(es) terminadas`);
   };
@@ -1946,6 +2164,7 @@ async function main() {
     const item = job.items[i];
     const row = rows[i];
     const show = (text, className) => {
+      lastProgress = Date.now();
       row.textContent = text;
       row.className = className;
     };
@@ -2260,6 +2479,9 @@ async function main() {
   }
   window.removeEventListener("beforeunload", confirmLeave);
   $("controls").hidden = true;
+  working = false;
+  $("notice").hidden = true;
+  await sleepAgain();
 
   const where = place + (courses.length === 1 && courses[0] ? ` › ${courseFolder.get(courses[0])}/` : courses.length > 1 ? ` (${courses.length} cursos)` : "");
   const parts = [`${stats.ok} de ${total} descargado(s) en ${where}`];
