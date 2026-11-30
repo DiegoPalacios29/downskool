@@ -98,8 +98,10 @@ chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove(key(t
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Solo se atiende a la propia extensión (su panel y su página de descargas).
   if (!sender || sender.id !== chrome.runtime.id || !msg) return undefined;
-  // (El panel, que es una página de la extensión, no una pestaña de Skool.)
-  if (msg.type === "get-videos" && Number.isInteger(msg.tabId) && !sender.tab) {
+  // La lista solo se da a una página de la extensión (el panel), no al código que
+  // corre en la pestaña de Skool.
+  const ownPage = typeof sender.url === "string" && sender.url.startsWith(chrome.runtime.getURL(""));
+  if (msg.type === "get-videos" && Number.isInteger(msg.tabId) && ownPage) {
     getVideos(msg.tabId).then((videos) => sendResponse({ videos }));
     return true;
   }
